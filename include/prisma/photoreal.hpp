@@ -6,18 +6,19 @@ namespace prisma::photo {
 // Per-dimension digital shifts on base-2 matrices. One coordinate per
 // light selector, area coordinate, environment selector and scattering choice.
 struct PathSamples {
-  uint32_t pixel;
+  uint32_t pixel, block;
   int row, depth;
   // Camera jitter and pupil coordinates use Samples dimensions 0..3.
-  // The worker allows up to 256 samples, so eight direction numbers
-  // suffice for each of the ten path dimensions.
-  PathSamples(const Samples &s, int bounce) : pixel(s.pixel), row(s.step), depth(bounce) {
-    if (row < 0 || row >= 256 || depth < 0 || depth > 32)
+  // Eight direction numbers stratify each 256-sample block across the ten path
+  // dimensions; higher sample counts scramble each subsequent 256-sample block.
+  PathSamples(const Samples &s, int bounce)
+      : pixel(s.pixel), block(uint32_t(s.step) >> 8), row(s.step & 255), depth(bounce) {
+    if (s.step < 0 || depth < 0 || depth > 32)
       throw std::out_of_range("outside Photoreal sample table");
-    // Independently permute the rows at later bounces. These triangular
-    // operations preserve power-of-two stratification within each pixel.
-    if (depth) {
-      const uint32_t key = hash32(pixel + uint32_t(depth));
+    // Independently permute the rows at later bounces or higher 256-sample blocks.
+    // These triangular operations preserve power-of-two stratification within each pixel.
+    if (depth || block) {
+      const uint32_t key = hash32(pixel + uint32_t(depth) + block * 0x9e3779b9u);
       row ^= (row >> 1) & key;
       row ^= (row >> 2) & (key >> 8);
       row ^= (row >> 4) & (key >> 16);
@@ -63,7 +64,7 @@ struct PathSamples {
     if (i < 4 || i >= 14)
       throw std::out_of_range("invalid path dimension");
     static constexpr Table t;
-    uint32_t h = hash32(pixel + 0x9e3779b9u * uint32_t(i + depth * 10));
+    uint32_t h = hash32(pixel + 0x9e3779b9u * uint32_t(i + depth * 10) ^ (block * 0x85ebca6bu));
     uint32_t q = t.data[row][i - 4];
     // Pixel-scrambled, prefix-preserving perturbations.
     q ^= (q >> 1) & h;

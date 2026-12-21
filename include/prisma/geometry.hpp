@@ -248,6 +248,153 @@ inline Mesh box(V size, float corner = 0, float bevel = 0, int steps = 6) {
   return detail::finish(std::move(m), (bevel ? 8 : 4) * width - 4);
 }
 
+// True 3D 12-edge & 8-corner rounded/beveled block with optional cast-stone edge chipping.
+// Every edge (X, Y, and Z) and corner shares the same curved bevel radius; when `chip > 0`,
+// deterministic 3D noise carves subtle organic edge cuts strictly along the 12 bevelled edges
+// and 8 corners while keeping interior faces flat and watertight.
+inline Mesh roundedBlock(V size, float bevel, int segments = 2, float chip = 0.f,
+                         uint32_t seed = 0) {
+  V h = size * .5f;
+  float minH = min(h.x, min(h.y, h.z));
+  detail::require(detail::positive(h.x) && detail::positive(h.y) && detail::positive(h.z) &&
+                  bevel > 0 && bevel < minH * .95f && segments >= 1 && segments <= 16 &&
+                  chip >= 0 && chip <= bevel * .85f);
+  V inner = h - V(bevel);
+
+  // Build 1D profile along [-1, 1]: `segments` bevel steps at each end + interior spans.
+  auto makeStops = [&](float halfLen) {
+    int mid = chip > 0 ? max(2, min(8, int(roundf(halfLen / max(minH, 1e-4f) * 2.f)))) : 1;
+    std::vector<float> s;
+    s.reserve(size_t(2 * segments + mid + 1));
+    for (int i = 0; i < segments; ++i)
+      s.push_back(-1.f + .5f * float(i) / float(segments));
+    for (int i = 0; i <= mid; ++i)
+      s.push_back(-.5f + float(i) / float(mid));
+    for (int i = 1; i <= segments; ++i)
+      s.push_back(.5f + .5f * float(i) / float(segments));
+    return s;
+  };
+  auto sx = makeStops(h.x), sy = makeStops(h.y), sz = makeStops(h.z);
+  int nx = int(sx.size()), ny = int(sy.size()), nz = int(sz.size());
+
+  // Cheap self-contained deterministic 3D value noise for cast-concrete edge micro-cuts.
+  auto hash3 = [&](int x, int y, int z) {
+    uint32_t k = uint32_t(x * 73856093) ^ uint32_t(y * 19349663) ^ uint32_t(z * 83492791) ^ seed;
+    k ^= k >> 16;
+    k *= 0x7feb352du;
+    k ^= k >> 15;
+    k *= 0x846ca68bu;
+    k ^= k >> 16;
+    return float(k & 0xffffffu) / float(0x1000000u);
+  };
+  auto vnoise = [&](V p) {
+    int ix = int(floorf(p.x)), iy = int(floorf(p.y)), iz = int(floorf(p.z));
+    float fx = p.x - ix, fy = p.y - iy, fz = p.z - iz;
+    fx = fx * fx * (3.f - 2.f * fx);
+    fy = fy * fy * (3.f - 2.f * fy);
+    fz = fz * fz * (3.f - 2.f * fz);
+    auto lerp = [](float a, float b, float t) { return a + (b - a) * t; };
+    float c00 = lerp(hash3(ix, iy, iz), hash3(ix + 1, iy, iz), fx);
+    float c10 = lerp(hash3(ix, iy + 1, iz), hash3(ix + 1, iy + 1, iz), fx);
+    float c01 = lerp(hash3(ix, iy, iz + 1), hash3(ix + 1, iy, iz + 1), fx);
+    float c11 = lerp(hash3(ix, iy + 1, iz + 1), hash3(ix + 1, iy + 1, iz + 1), fx);
+    return lerp(lerp(c00, c10, fy), lerp(c01, c11, fy), fz);
+  };
+
+  auto mapAxis = [](float q, float inHalf, float &base, float &dir) {
+    if (abs(q) <= .5f) {
+      base = (q * 2.f) * inHalf;
+      dir = 0.f;
+    } else {
+      float sign = q > 0.f ? 1.f : -1.f;
+      float t = (abs(q) - .5f) * 2.f; // 0..1 across bevel shoulder
+      // Smooth sine-quarter-circle distribution along the curved bevel shoulder
+      base = sign * inHalf;
+      dir = sign * sinf(t * (pi * .5f));
+    }
+  };
+
+  Mesh m;
+  std::vector<int> vid(size_t(nx) * ny * nz, -1);
+  auto cellIdx = [&](int x, int y, int z) { return (size_t(z) * ny + y) * nx + x; };
+
+  auto getVert = [&](int ix, int iy, int iz) {
+    int &slot = vid[cellIdx(ix, iy, iz)];
+    if (slot >= 0)
+      return slot;
+    V base, dir;
+    mapAxis(sx[ix], inner.x, base.x, dir.x);
+    mapAxis(sy[iy], inner.y, base.y, dir.y);
+    mapAxis(sz[iz], inner.z, base.z, dir.z);
+    float dlen = length(dir);
+    V n = dlen > 1e-6f ? (dir / dlen) : V(0, 1, 0);
+    V p = base + n * bevel;
+
+    if (chip > 0.f) {
+      // Second-largest normal component is 0 on flat faces and peaks at 0.707 right on all 12 edges & 8 corners!
+      float ax = abs(n.x), ay = abs(n.y), az = abs(n.z);
+      float hi = max(ax, max(ay, az));
+      float lo = min(ax, min(ay, az));
+      float mid = ax + ay + az - hi - lo;
+      float edgeMask = sat((mid - .12f) / .52f);
+      if (edgeMask > 0.f) {
+        V np = p / max(minH, 1e-4f) * 3.8f;
+        // Combine subtle wavy edge cut + crisp localized micro-chips (inward only, never overlaps neighbors!)
+        float wave = vnoise(np) * .55f + vnoise(np * 2.3f + V(7.1f, -3.4f, 5.2f)) * .45f;
+        float notch = max(0.f, (wave - .42f) / .58f);
+        float cut = chip * edgeMask * (.28f * wave + .72f * notch * notch);
+        p = p - n * cut;
+      }
+    }
+
+    slot = m.put({p, n});
+    return slot;
+  };
+
+  auto emitFace = [&](int uCount, int vCount, auto coord, bool flip) {
+    for (int v = 0; v < vCount - 1; ++v) {
+      for (int u = 0; u < uCount - 1; ++u) {
+        auto c00 = coord(u, v), c10 = coord(u + 1, v);
+        auto c11 = coord(u + 1, v + 1), c01 = coord(u, v + 1);
+        int a = getVert(c00[0], c00[1], c00[2]);
+        int b = getVert(c10[0], c10[1], c10[2]);
+        int c = getVert(c11[0], c11[1], c11[2]);
+        int d = getVert(c01[0], c01[1], c01[2]);
+        if (flip)
+          m.quad(a, d, c, b, Solid);
+        else
+          m.quad(a, b, c, d, Solid);
+      }
+    }
+  };
+
+  // Emit all 6 outward-wound faces (CCW viewed from outside)
+  emitFace(nx, ny, [&](int u, int v) { return std::array<int, 3>{u, v, nz - 1}; }, false); // +Z
+  emitFace(nx, ny, [&](int u, int v) { return std::array<int, 3>{u, v, 0}; }, true);       // -Z
+  emitFace(nz, ny, [&](int u, int v) { return std::array<int, 3>{nx - 1, v, u}; }, true);  // +X
+  emitFace(nz, ny, [&](int u, int v) { return std::array<int, 3>{0, v, u}; }, false);      // -X
+  emitFace(nx, nz, [&](int u, int v) { return std::array<int, 3>{u, ny - 1, v}; }, true);  // +Y
+  emitFace(nx, nz, [&](int u, int v) { return std::array<int, 3>{u, 0, v}; }, false);      // -Y
+
+  if (chip > 0.f) {
+    // Recompute area-weighted smooth normals so chipped edges catch realistic directional light!
+    for (auto &pt : m.points)
+      pt.n = {};
+    for (const auto &f : m.faces) {
+      V g = cross(m.points[f.b].p - m.points[f.a].p, m.points[f.c].p - m.points[f.a].p);
+      m.points[f.a].n += g;
+      m.points[f.b].n += g;
+      m.points[f.c].n += g;
+    }
+    for (auto &pt : m.points)
+      pt.n = unit(pt.n);
+  }
+
+  size_t expected = 4u * (size_t(nx - 1) * (ny - 1) + size_t(nz - 1) * (ny - 1) +
+                          size_t(nx - 1) * (nz - 1));
+  return detail::finish(std::move(m), expected);
+}
+
 // Parallel-transport a circular section along a polyline. The caller chooses
 // bend radii and spacing; adjacent tangents may not reverse.
 inline Mesh sweep(std::span<const V> path, float radius, int sides = 16) {

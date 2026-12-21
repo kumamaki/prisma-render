@@ -1,3 +1,4 @@
+#include <prisma/geometry.hpp>
 #include <prisma/photoreal.hpp>
 #include <prisma/sdf.hpp>
 #include <cassert>
@@ -104,7 +105,7 @@ static void paths() {
     }
   }
   try {
-    PathSamples invalid({0u, 256}, 0);
+    PathSamples invalid({0u, -1}, 0);
     assert(false);
   } catch (const std::out_of_range &) {
   }
@@ -176,6 +177,24 @@ static void chalkAndSdf() {
   assert(hit.id >= 0 && abs(hit.t - 3.f) < .05f);
   float bVal = sdf::billow(V(1.2f, .7f, -.4f), 3);
   assert(bVal >= 0.f && bVal <= 1.f);
+
+  // True 12-edge roundedBlock (crystal + chipped cast stone) & >256 SPP PathSamples.
+  Mesh crystal = geometry::roundedBlock(V(1.f, 1.f, 1.f), .08f, 2, 0.f, 0u);
+  Mesh chipped = geometry::roundedBlock(V(2.f, 1.f, 1.f), .08f, 2, .025f, 42u);
+  assert(crystal.faces.size() == 300);
+  double cVol = 0, sVol = 0;
+  for (auto f : crystal.faces)
+    cVol += dot(crystal.points[f.a].p, cross(crystal.points[f.b].p, crystal.points[f.c].p)) / 6.0;
+  for (auto f : chipped.faces)
+    sVol += dot(chipped.points[f.a].p, cross(chipped.points[f.b].p, chipped.points[f.c].p)) / 6.0;
+  assert(cVol > .92 && cVol < 1.0 && sVol > 1.80 && sVol < 2.0);
+  crystal.build();
+  assert(crystal.trace({{0, 0, 3}, {0, 0, -1}}).id >= 0);
+  PathSamples hi(Samples{12345u, 512}, 3);
+  for (int d = 4; d < 14; ++d) {
+    float v = hi.at(d);
+    assert(v >= 0.f && v < 1.f);
+  }
 }
 
 int main() {
