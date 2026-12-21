@@ -50,8 +50,10 @@ static Vapor vaporSettings(Reader &r) {
   return config;
 }
 
-static void pixels(const Scene &scene, Reader &r, bool linear, bool photographic) {
-  int w = r.count(4096), spp = r.count(256), workers = r.count(128), depth = r.count(2);
+static void pixels(const Scene &scene, Reader &r, bool linear, bool photographic,
+                   bool rgba = false) {
+  int w = r.count(4096), h = r.count(4096), spp = r.count(256), workers = r.count(128),
+      depth = r.count(2);
   V eye = r.vec(), target = r.vec(), bg = r.vec();
   float fov = r.number(), light = r.number();
   auto vapor = vaporSettings(r);
@@ -60,28 +62,57 @@ static void pixels(const Scene &scene, Reader &r, bool linear, bool photographic
     set = std::make_unique<PhotoSet>(scene, r);
   else
     r.end();
-  Lens lens =
-      set ? set->camera(eye * .01f, target * .01f, fov) : Lens(eye * .01f, target * .01f, fov);
+  float aspect = float(w) / float(h);
+  Lens lens = set ? set->camera(eye * .01f, target * .01f, fov, aspect)
+                  : Lens(eye * .01f, target * .01f, fov, 0, {0, 1, 0}, aspect);
   std::unique_ptr<Lighting> studio;
   if (!set)
     studio = std::make_unique<Lighting>(scene, bg, light);
   std::unique_ptr<Develop> develop;
   if (set && set->denoise && !linear && spp > 1)
-    develop = std::make_unique<Develop>(w);
-  auto frame =
-      integrate(w, spp, workers ? workers : defaultWorkers(), [&](int x, int y, const Samples &s) {
-        auto ray = lens.ray((x + s.at(0)) / w, (y + s.at(1)) / w, s);
-        if (set) {
-          V L = set->trace(ray, s, vapor);
-          if (develop)
-            develop->add(x, y, L);
-          return L;
-        }
-        return studio->shade(ray, s, depth, vapor);
-      });
+    develop = std::make_unique<Develop>(w, h);
+  int threads = workers ? workers : defaultWorkers();
+  if (rgba) {
+    if (!set)
+      throw std::invalid_argument("RGBA output requires Photoreal");
+    auto frame = integrateRectRGBA(w, h, spp, threads, [&](int x, int y, const Samples &s) {
+      auto ray = lens.ray((x + s.at(0)) / w, (y + s.at(1)) / h, s);
+      auto sample = set->traceRGBA(ray, s, vapor);
+      if (develop)
+        develop->add(x, y, sample.rgb);
+      return sample;
+    });
+    if (develop) {
+      Lens guide(eye * .01f, target * .01f,
+                 set->focal ? 2 * atanf(18 / set->focal) * 180 / pi : fov, 0, {0, 1, 0}, aspect);
+      develop->filterRGBA(frame, spp, threads, *set, guide);
+    }
+    std::vector<char> data;
+    data.reserve(size_t(w) * h * 4);
+    for (size_t i = 0; i < frame.linear.size(); ++i) {
+      V v = frame.linear[i];
+      for (int k = 0; k < 3; k++)
+        data.push_back(char(photo::film(v[k] * set->exposure)));
+      data.push_back(char(int(255 * sat(frame.alpha[i]) + .5f)));
+    }
+    send(data);
+    return;
+  }
+  auto shade = [&](int x, int y, const Samples &s) {
+    auto ray = lens.ray((x + s.at(0)) / w, (y + s.at(1)) / h, s);
+    if (set) {
+      V L = set->trace(ray, s, vapor);
+      if (develop)
+        develop->add(x, y, L);
+      return L;
+    }
+    return studio->shade(ray, s, depth, vapor);
+  };
+  auto frame = w == h ? integrate(w, spp, threads, shade) : integrateRect(w, h, spp, threads, shade);
   if (develop) {
-    Lens guide(eye * .01f, target * .01f, set->focal ? 2 * atanf(18 / set->focal) * 180 / pi : fov);
-    develop->filter(frame, spp, workers ? workers : defaultWorkers(), *set, guide);
+    Lens guide(eye * .01f, target * .01f, set->focal ? 2 * atanf(18 / set->focal) * 180 / pi : fov,
+               0, {0, 1, 0}, aspect);
+    develop->filter(frame, spp, threads, *set, guide);
   }
   if (linear) {
     static_assert(sizeof(V) == 12);
@@ -91,7 +122,7 @@ static void pixels(const Scene &scene, Reader &r, bool linear, bool photographic
     return;
   }
   std::vector<char> data;
-  data.reserve(w * w * 3);
+  data.reserve(size_t(w) * h * 3);
   for (auto v : frame.linear)
     for (int k = 0; k < 3; k++)
       data.push_back(char(set ? photo::film(v[k] * set->exposure) : printChannel(v[k])));
@@ -160,6 +191,8 @@ int main() {
         pixels(scene, r, command == "linear", false);
       else if (command == "photo-linear" || command == "photo-pixels")
         pixels(scene, r, command == "photo-linear", true);
+      else if (command == "photo-rgba")
+        pixels(scene, r, false, true, true);
       else if (command == "bounds") {
         r.end();
         std::cout << "ok";

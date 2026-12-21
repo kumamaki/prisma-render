@@ -20,7 +20,7 @@ def settings(options, materials):
     fields(
         options,
         "",
-        "hdri rotation gain lights floor floor_radius floor_rough sweep marble focal_mm f_stop focus_mm ev bounces textures denoise",
+        "hdri rotation gain lights floor floor_radius floor_rough sweep marble focal_mm f_stop focus_mm ev bounces textures denoise shadow_catcher",
     )
     env = asset(options["hdri"]) if "hdri" in options else "-"
     lights = options.get("lights", [])
@@ -39,7 +39,7 @@ def settings(options, materials):
         yield number(sweep["radius"], 1, 5000)
     else:
         yield from (0, 0, 0)
-    for key in ("marble", "denoise"):
+    for key in ("marble", "denoise", "shadow_catcher"):
         flag = options.get(key, False)
         require(type(flag) is bool, "expected boolean " + key)
         yield int(flag)
@@ -68,7 +68,7 @@ def settings(options, materials):
             "pattern color roughness normal height scale_mm displacement_mm plane",
         )
         pattern = m.get("pattern", "plain")
-        patterns = ("plain", "wood", "brushed", "glaze", "foam", "liquid")
+        patterns = ("plain", "wood", "brushed", "glaze", "foam", "liquid", "concrete")
         require(pattern in patterns, "unknown texture pattern")
         yield patterns.index(pattern)
         plane = m.get("plane", "xz")

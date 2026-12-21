@@ -250,7 +250,7 @@ class Model:
                 require(preset in PRESETS, "unknown material preset: " + preset)
                 m = {**PRESETS[preset], **m}
                 del m["preset"]
-            fields(m, "color metal rough", "ior grain coat anisotropy")
+            fields(m, "color metal rough", "ior grain coat anisotropy emission")
             color = vector(m["color"], 3, 0, 1)
             metal = number(m["metal"], 0, 1)
             rough = number(m["rough"], 0, 1)
@@ -258,12 +258,15 @@ class Model:
             grain = number(m.get("grain", 0), 0, 1)
             coat = number(m.get("coat", 0), 0, 1)
             anisotropy = number(m.get("anisotropy", 0), 0, 1)
+            emission = vector(m.get("emission", [0, 0, 0]), 3, 0, 100)
             require(
                 ior == 1
                 or (
-                    ior >= 1.001 and metal == grain == rough == coat == anisotropy == 0
+                    ior >= 1.001
+                    and metal == grain == rough == coat == anisotropy == 0
+                    and emission == [0, 0, 0]
                 ),
-                "glass needs zero metal, grain, roughness, coat and anisotropy",
+                "glass needs zero metal, grain, roughness, coat, anisotropy and emission",
             )
             self.materials[name(key)] = [
                 *color,
@@ -273,6 +276,7 @@ class Model:
                 grain,
                 coat,
                 anisotropy,
+                *emission,
             ]
         parts = data["parts"]
         require(

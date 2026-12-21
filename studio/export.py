@@ -9,7 +9,9 @@ import zlib
 from model import fields, rotate, times, plus, require, parse, LIMIT
 
 
-def png(size, rgb):
+def png(width, rgb, height=None):
+    height = width if height is None else height
+
     def chunk(tag, body):
         return (
             struct.pack(">I", len(body))
@@ -19,18 +21,39 @@ def png(size, rgb):
         )
 
     rows = b"".join(
-        b"\x00" + rgb[j : j + 3 * size] for j in range(0, len(rgb), 3 * size)
+        b"\x00" + rgb[j : j + 3 * width] for j in range(0, len(rgb), 3 * width)
     )
     return (
         b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
         + chunk(b"IDAT", zlib.compress(rows, 3))
         + chunk(b"IEND", b"")
     )
 
 
-def exr(width, rgb):
+def png_rgba(width, height, rgba):
+    def chunk(tag, body):
+        return (
+            struct.pack(">I", len(body))
+            + tag
+            + body
+            + struct.pack(">I", zlib.crc32(tag + body))
+        )
+
+    rows = b"".join(
+        b"\x00" + rgba[j : j + 4 * width] for j in range(0, len(rgba), 4 * width)
+    )
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(rows, 3))
+        + chunk(b"IEND", b"")
+    )
+
+
+def exr(width, rgb, height=None):
     """Uncompressed scanline OpenEXR v2, FLOAT channels in B, G, R order."""
+    height = width if height is None else height
 
     def attr(key, kind, data):
         return key + b"\0" + kind + b"\0" + struct.pack("<I", len(data)) + data
@@ -39,7 +62,7 @@ def exr(width, rgb):
         b"".join(c + b"\0" + struct.pack("<i4xii", 2, 1, 1) for c in (b"B", b"G", b"R"))
         + b"\0"
     )
-    window = struct.pack("<4i", 0, 0, width - 1, width - 1)
+    window = struct.pack("<4i", 0, 0, width - 1, height - 1)
     header = b"".join(
         (
             struct.pack("<II", 20000630, 2),
@@ -55,11 +78,11 @@ def exr(width, rgb):
         )
     )
     stride = 12 * width
-    start = len(header) + 8 * width
+    start = len(header) + 8 * height
     data = bytearray(header)
-    for y in range(width):
+    for y in range(height):
         data.extend(struct.pack("<Q", start + y * (stride + 8)))
-    for y in range(width):
+    for y in range(height):
         data.extend(struct.pack("<ii", y, stride))
         row = memoryview(rgb)[y * stride : (y + 1) * stride].cast("f")
         for channel in (2, 1, 0):
@@ -158,6 +181,9 @@ def glb(model, mesh):
         _,
         coat,
         anisotropy,
+        er,
+        eg,
+        eb,
     ) in model.materials.items():
         mat = dict(
             name=key,
@@ -167,11 +193,20 @@ def glb(model, mesh):
                 roughnessFactor=rough,
             ),
         )
+        if er or eg or eb:
+            peak = max(er, eg, eb, 1.0)
+            mat["emissiveFactor"] = [er / peak, eg / peak, eb / peak]
+            if peak > 1.0:
+                mat.setdefault("extensions", {})["KHR_materials_emissive_strength"] = {
+                    "emissiveStrength": peak
+                }
         if ior > 1:
-            mat["extensions"] = {
-                "KHR_materials_transmission": {"transmissionFactor": 1},
-                "KHR_materials_ior": {"ior": ior},
-            }
+            mat.setdefault("extensions", {}).update(
+                {
+                    "KHR_materials_transmission": {"transmissionFactor": 1},
+                    "KHR_materials_ior": {"ior": ior},
+                }
+            )
         if coat:
             mat.setdefault("extensions", {})["KHR_materials_clearcoat"] = {
                 "clearcoatFactor": coat,
@@ -186,7 +221,7 @@ def glb(model, mesh):
     slots = {key: i for i, key in enumerate(model.materials)}
     shapes = {}
     variants = {}
-    brushed = {p.shape for p in model.objects if model.materials[p.material][-1]}
+    brushed = {p.shape for p in model.objects if model.materials[p.material][8]}
 
     def tangent(normal):
         axis = 1 if abs(normal[1]) < 0.999 else 0

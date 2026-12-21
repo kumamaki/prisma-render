@@ -1,4 +1,5 @@
 #include <prisma/photoreal.hpp>
+#include <prisma/sdf.hpp>
 #include <cassert>
 #include <iostream>
 
@@ -137,9 +138,50 @@ static void whiteFurnace() {
   assert(worst < .025f);
 }
 
+// Chalky concrete BSDF must stay reciprocal and energy-bounded, and SDF dual
+// surface nets must emit closed, outward-wound meshes that trace cleanly.
+static void chalkAndSdf() {
+  V n{0, 0, 1}, tangent{1, 0, 0}, incoming = unit({-.42f, .21f, 1});
+  V view = unit({.55f, -.18f, 1});
+  BSDF a(n, tangent, view, 1, 0, .82f, 0, 0, .85f);
+  BSDF b(n, tangent, incoming, 1, 0, .82f, 0, 0, .85f);
+  float fa = a.eval(incoming).value.x / incoming.z;
+  float fb = b.eval(view).value.x / view.z;
+  assert(abs(fa - fb) < 1e-4f * max(1.f, fa));
+  Stream stream{91827};
+  double energy = 0;
+  constexpr int samples = 60000;
+  for (int i = 0; i < samples; ++i) {
+    auto u = stream.rnd();
+    auto f = a.eval(a.sample(u.x, u.y, u.z));
+    if (f.pdf > 0)
+      energy += f.value.x / f.pdf;
+  }
+  double mean = energy / samples;
+  assert(mean > .75 && mean <= 1.03);
+
+  // Unit sphere via Dual Surface Nets: check outward winding, volume, and ray hit.
+  Mesh m = sdf::mesh([](V p) { return sdf::sphere(p, V(0), 1.f); }, V(-1.4f), V(1.4f), 22);
+  assert(m.faces.size() > 200);
+  double vol = 0;
+  for (auto f : m.faces) {
+    V p0 = m.points[f.a].p, p1 = m.points[f.b].p, p2 = m.points[f.c].p;
+    vol += dot(p0, cross(p1, p2)) / 6.0;
+  }
+  assert(vol > 3.8 && vol < 4.5);
+  for (const auto &v : m.points)
+    assert(abs(length(v.n) - 1.f) < 1e-3f && dot(v.p, v.n) > .92f);
+  m.build();
+  auto hit = m.trace({{0, 0, 4}, {0, 0, -1}});
+  assert(hit.id >= 0 && abs(hit.t - 3.f) < .05f);
+  float bVal = sdf::billow(V(1.2f, .7f, -.4f), 3);
+  assert(bVal >= 0.f && bVal <= 1.f);
+}
+
 int main() {
   paths();
   whiteFurnace();
+  chalkAndSdf();
   panorama();
   scattering();
   std::cout << "PASS HDR, direction PDF, GGX energy and display response\n";

@@ -11,7 +11,7 @@ struct PhotoSet {
   float gain, radius, rough, focal, stop, focus, exposure;
   V floor, front;
   float start, curve;
-  bool marble, denoise;
+  bool marble, denoise, shadowCatcher;
   int bounces;
   Maps maps;
   std::vector<Texture> textures;
@@ -35,6 +35,7 @@ struct PhotoSet {
     curve = r.number() * .01f;
     marble = r.count(1);
     denoise = r.count(1);
+    shadowCatcher = r.count(1);
     focal = r.number();
     stop = r.number();
     focus = r.number();
@@ -84,13 +85,13 @@ struct PhotoSet {
     relief.build();
     mesh = &relief;
   }
-  Lens camera(V eye, V target, float fov) const {
+  Lens camera(V eye, V target, float fov, float aspect = 1.f) const {
     float mm = focal ? focal : 18 / tanf(rad(fov) * .5f);
     if (focal)
       fov = 2 * atanf(18 / focal) * 180 / pi;
     if (focus)
       target = eye + unit(target - eye) * (.01f * focus);
-    return Lens(eye, target, fov, stop ? .005f * mm / stop : 0);
+    return Lens(eye, target, fov, stop ? .005f * mm / stop : 0, {0, 1, 0}, aspect);
   }
   // A floor disc, optionally continued into a seamless paper sweep. The
   // same intersections participate in lighting, visibility and reflections.
@@ -159,6 +160,37 @@ struct PhotoSet {
     }
     return id;
   }
+  // Shadow ray transmittance: opaque geometry blocks completely, while clear
+  // dielectrics (ior > 1) transmit attenuated light so glass casts luminous caustics.
+  V transmittance(Ray shadow, float maxT) const {
+    if (plane(shadow) < maxT)
+      return {};
+    V tr(1);
+    float remaining = maxT;
+    for (int hop = 0; hop < 6; ++hop) {
+      auto h = mesh->trace(shadow, visible, remaining);
+      if (h.id < 0)
+        return tr;
+      auto v = mesh->sample(h);
+      const auto &m = scene.palette[scene.objects[int(v.attr.x + .5f)].ink];
+      if (m.ior <= 1)
+        return {};
+      V g = mesh->geometricNormal(h);
+      bool entering = dot(g, shadow.d) < 0;
+      if (!entering)
+        g = -g;
+      auto split = dielectric(shadow.d, g, entering ? 1.f : m.ior, entering ? m.ior : 1.f);
+      tr = tr * (1.f - split.reflection) * (entering ? m.color : V(1));
+      if (max(tr.x, max(tr.y, tr.z)) < 1e-3f)
+        return {};
+      float step = h.t + 3 * eps;
+      shadow.o = shadow.at(step);
+      remaining -= step;
+      if (remaining <= eps)
+        return tr;
+    }
+    return {};
+  }
   V direct(V o, V g, const photo::BSDF &bsdf, const photo::PathSamples &s) const {
     V sum;
     auto sample = [&](V d, float t, const V *panel, float pdf) {
@@ -168,14 +200,15 @@ struct PhotoSet {
       if (f.pdf <= 0)
         return;
       Ray shadow{o, d};
-      if (plane(shadow) < t || mesh->trace<true>(shadow, visible, t).id >= 0)
+      V tr = transmittance(shadow, t);
+      if (tr.x <= 0 && tr.y <= 0 && tr.z <= 0)
         return;
       float near = t - eps, dummy = 0;
       if (emitter(shadow, near, dummy) >= 0)
         return;
       // Only project an environment direction into the panorama if visible.
       V light = panel ? *panel : sky(d, dummy);
-      sum += light * f.value * (photo::powerWeight(pdf, f.pdf) / pdf);
+      sum += light * tr * f.value * (photo::powerWeight(pdf, f.pdf) / pdf);
     };
     if (!boxes.empty()) {
       auto &b = boxes[min(int(s.at(4) * boxes.size()), int(boxes.size()) - 1)];
@@ -192,6 +225,60 @@ struct PhotoSet {
       sample(d, 1e14f, nullptr, pdf);
     }
     return sum;
+  }
+  struct SampleRGBA {
+    V rgb;
+    float alpha;
+  };
+  SampleRGBA traceRGBA(Ray ray, const Samples &sample, const Vapor &vapor) const {
+    V groundNormal;
+    float ground = plane(ray, &groundNormal);
+    auto h = mesh->trace(ray, visible, ground);
+    if (h.id >= 0)
+      return {trace(ray, sample, vapor), 1.f};
+    if (ground >= 1e14f)
+      return {{}, 0.f};
+    // Shadow-catcher floor: ratio of shadowed to unshadowed illumination plus
+    // cosine-weighted sky AO for crisp grounded contact shadows.
+    photo::PathSamples s{sample, 0};
+    V p = ray.at(ground) + groundNormal * (2 * eps);
+    V lit{}, unlit{};
+    if (!boxes.empty()) {
+      auto &b = boxes[min(int(s.at(4) * boxes.size()), int(boxes.size()) - 1)];
+      V delta = b.sample(s.at(5), s.at(6)) - p;
+      float t = length(delta);
+      V d = unit(delta);
+      float cosN = dot(d, groundNormal), cosL = -dot(b.normal, d);
+      if (cosN > 0 && cosL > 1e-6f) {
+        float pdf = sq(t) / (b.width * b.height * cosL * boxes.size());
+        V contrib = b.rgb * (cosN / max(pdf, 1e-6f));
+        unlit += contrib;
+        lit += contrib * transmittance({p, d}, t);
+      }
+    }
+    if (env.mean && gain > 0) {
+      float pdf = 0;
+      V d = env.sample(s.at(7), s.at(8), s.at(9), pdf);
+      float cosN = dot(d, groundNormal);
+      if (cosN > 0 && pdf > 0) {
+        float dummy = 0;
+        V contrib = sky(d, dummy) * (cosN / pdf);
+        unlit += contrib;
+        lit += contrib * transmittance({p, d}, 1e14f);
+      }
+    }
+    // Hemisphere bounce / ambient occlusion term for soft contact grounding.
+    float u = s.at(10), v = s.at(11);
+    float r = sqrtf(u);
+    V tAxis = perp(groundNormal), bAxis = cross(groundNormal, tAxis);
+    V hemi = unit(tAxis * (r * cosf(tau * v)) + bAxis * (r * sinf(tau * v)) +
+                  groundNormal * sqrtf(max(0.f, 1.f - u)));
+    V hemiSky = env.mean ? sky(hemi, u) : V(.35f);
+    unlit += hemiSky * .45f;
+    lit += hemiSky * .45f * transmittance({p, hemi}, 1e14f);
+    float denom = photo::luma(unlit);
+    float occ = denom > 1e-5f ? sat(1.f - photo::luma(lit) / denom) : 0.f;
+    return {{}, occ};
   }
   V trace(Ray ray, const Samples &sample, const Vapor &vapor) const {
     Ray primary = ray;
@@ -217,6 +304,7 @@ struct PhotoSet {
       weight = weight * medium.transmit(t);
       V p = ray.at(t), g{0, 1, 0}, n = g, axis{1, 0, 0};
       Ink m;
+      float chalk = 0.f;
       if (h.id < 0) {
         n = g = groundNormal;
         m = floorInk(p, floor, rough, marble, n);
@@ -229,6 +317,8 @@ struct PhotoSet {
         if (!front)
           g = -g;
         n = dot(v.n, g) >= 0 ? v.n : -v.n;
+        if (m.emission.x > 0 || m.emission.y > 0 || m.emission.z > 0)
+          result += weight * m.emission;
         if (m.ior > 1) {
           if (dot(n, ray.d) >= 0)
             n = g;
@@ -249,11 +339,13 @@ struct PhotoSet {
           continue;
         }
         textures[obj.ink].apply(m, n, v.local, obj.axes);
+        if (textures[obj.ink].pattern == Texture::Concrete)
+          chalk = .85f;
         axis = obj.axes.x;
       }
       if (dot(n, ray.d) > -.0001f || dot(n, g) < .15f)
         n = g;
-      photo::BSDF bsdf(n, axis, -ray.d, m.color, m.metal, m.rough, m.anisotropy, m.coat);
+      photo::BSDF bsdf(n, axis, -ray.d, m.color, m.metal, m.rough, m.anisotropy, m.coat, chalk);
       V origin = p + g * (2 * eps);
       result += weight * direct(origin, g, bsdf, s);
       V d = bsdf.sample(s.at(10), s.at(11), s.at(12));

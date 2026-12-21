@@ -6,15 +6,17 @@ namespace prisma {
 // through target, perpendicular to the optical axis, stays in focus.
 class Lens {
   V eye, forward, right, up;
-  float radius, halfSpan;
+  float radius, halfSpan, aspectRatio;
 
 public:
-  Lens(V origin, V target, float fovDegrees, float aperture = 0, V vertical = {0, 1, 0})
-      : eye(origin), forward(target - eye), radius(aperture) {
+  Lens(V origin, V target, float fovDegrees, float aperture = 0, V vertical = {0, 1, 0},
+       float aspect = 1.f)
+      : eye(origin), forward(target - eye), radius(aperture), aspectRatio(aspect) {
     float distance = length(forward);
     right = unit(cross(forward, vertical));
     if (!(distance > eps && std::isfinite(distance) && dot(right, right) > .99f && fovDegrees > 0 &&
-          fovDegrees < 179 && aperture >= 0 && std::isfinite(aperture)))
+          fovDegrees < 179 && aperture >= 0 && std::isfinite(aperture) && aspect > 0 &&
+          std::isfinite(aspect)))
       throw std::invalid_argument("invalid perspective lens");
     up = unit(cross(right, forward));
     halfSpan = distance * tanf(rad(fovDegrees) * .5f);
@@ -25,7 +27,7 @@ public:
       float r = radius * sqrtf(s.at(2)), phi = tau * s.at(3);
       offset = (right * cosf(phi) + up * sinf(phi)) * r;
     }
-    V film = (right * (2 * u - 1) + up * (1 - 2 * v)) * halfSpan;
+    V film = (right * ((2 * u - 1) * aspectRatio) + up * (1 - 2 * v)) * halfSpan;
     return {eye + offset, unit(forward + film - offset)};
   }
 };

@@ -82,10 +82,10 @@ struct Scatter {
 };
 struct BSDF {
   V n, t, b, albedo, f0, wo;
-  float ax, ay, spec, skin;
+  float ax, ay, spec, skin, chalk;
   V diffuse(V wi) const;
-  BSDF(V normal, V tangent, V view, V base, float metal, float rough, float anisotropy,
-       float coat) {
+  BSDF(V normal, V tangent, V view, V base, float metal, float rough, float anisotropy, float coat,
+       float mineralChalk = 0.f) {
     n = normal;
     t = unit(tangent - n * dot(tangent, n));
     if (dot(t, t) < .99f)
@@ -97,6 +97,7 @@ struct BSDF {
     ax = alpha / aspect;
     ay = alpha * aspect;
     skin = .04f + .025f * coat;
+    chalk = sat(mineralChalk);
     f0 = mix(V(skin), base, metal);
     albedo = base * (1 - metal);
     spec = metal == 1 ? 1.f : std::clamp(luma(fresnel(wo.z)) / (.01f + luma(albedo)), .12f, .9f);
@@ -173,7 +174,24 @@ inline V BSDF::diffuse(V wi) const {
     return LayerEnergy::at(mix(row(y), row(y + 1), v - y), skin);
   };
   float r = LayerEnergy::at(mix(lut.average[y], lut.average[y + 1], v - y), skin);
-  return albedo * ((1 - rho(wi.z)) * (1 - rho(wo.z))) / (1 - r);
+  V base = albedo * ((1 - rho(wi.z)) * (1 - rho(wo.z))) / (1 - r);
+  if (chalk > 0) {
+    // Reciprocal Oren-Nayar rough mineral diffuse: broadens light wrap across
+    // cast concrete and softens harsh Lambertian terminators without breaking energy.
+    float sigma2 = sq(chalk * .78f);
+    float A = 1.f - .5f * (sigma2 / (sigma2 + .33f));
+    float B = .45f * (sigma2 / (sigma2 + .09f));
+    float sinI = sqrtf(max(0.f, 1.f - sq(wi.z)));
+    float sinO = sqrtf(max(0.f, 1.f - sq(wo.z)));
+    float cosPhi = 0.f;
+    if (sinI > 1e-4f && sinO > 1e-4f)
+      cosPhi = max(0.f, (wi.x * wo.x + wi.y * wo.y) / (sinI * sinO));
+    float sinAlpha = max(sinI, sinO);
+    float tanBeta = min(sinI, sinO) / max(max(wi.z, wo.z), 1e-3f);
+    float oren = min(1.06f, A + B * cosPhi * sinAlpha * tanBeta);
+    base *= oren;
+  }
+  return base;
 }
 inline float powerWeight(float p, float q) { return sq(p) / (sq(p) + sq(q) + 1e-30f); }
 // Display transform only. Leave linear EXR samples in scene space.

@@ -78,6 +78,41 @@ struct Frame {
   uint64_t samples = 0;
 };
 
+struct FrameRGBA {
+  std::vector<V> linear;
+  std::vector<float> alpha;
+  uint64_t samples = 0;
+};
+
+// Write straight-alpha 8-bit RGBA P7 PAM (convertable to PNG/WebP via magick or cwebp).
+inline void savePAM(const std::vector<V> &linear, const std::vector<float> &alpha, int w, int h,
+                    const std::string &path, unsigned char (*tone)(float) = printChannel) {
+  if (w < 1 || h < 1 || w > 8192 || h > 8192 || size_t(w * h) != linear.size() ||
+      alpha.size() != linear.size())
+    throw std::invalid_argument("invalid RGBA framebuffer size");
+  std::ofstream out(path, std::ios::binary);
+  out << "P7\nWIDTH " << w << "\nHEIGHT " << h
+      << "\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n";
+  std::vector<char> row(4 * w);
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      int i = y * w + x;
+      V c = linear[i];
+      float a = sat(alpha[i]);
+      if (!std::isfinite(c.x + c.y + c.z + a))
+        throw std::invalid_argument("non-finite RGBA framebuffer");
+      row[4 * x] = char(tone(c.x));
+      row[4 * x + 1] = char(tone(c.y));
+      row[4 * x + 2] = char(tone(c.z));
+      row[4 * x + 3] = char(int(255 * a + .5f));
+    }
+    out.write(row.data(), row.size());
+  }
+  out.close();
+  if (!out)
+    throw std::runtime_error("cannot write " + path);
+}
+
 namespace detail {
 template <class Row> void parallelRows(int width, int workers, Row draw) {
   std::atomic<int> row = 0;
@@ -177,6 +212,64 @@ Frame integrate(int width, int spp, int workers, Shader shade, float tolerance =
     }
   });
   result.samples += uint64_t(std::count(edges.begin(), edges.end(), 1)) * (spp - pilot);
+  return result;
+}
+
+// Rectangular integration. Shade returns V (linear radiance) for integrateRect,
+// or any struct with .rgb (V) and .alpha (float) for integrateRectRGBA.
+template <class Shader>
+Frame integrateRect(int width, int height, int spp, int workers, Shader shade, uint32_t seed = 0) {
+  if (width < 1 || width > 8192 || height < 1 || height > 8192 || spp < 1 || spp > 4096 ||
+      workers < 1 || workers > 128)
+    throw std::out_of_range("outside render limits");
+  size_t size = size_t(width) * height;
+  Frame result{std::vector<V>(size), uint64_t(size) * spp};
+  detail::parallelRows(height, workers, [&](int y) {
+    for (int x = 0; x < width; ++x) {
+      size_t index = size_t(y) * width + x;
+      uint32_t pixel = hash32(uint32_t(index) ^ seed);
+      V sum;
+      for (int j = 0; j < spp; ++j) {
+        V c = shade(x, y, Samples{pixel, j});
+        if (!std::isfinite(c.x + c.y + c.z))
+          throw std::runtime_error("non-finite radiance");
+        sum += vmin(c, 10);
+      }
+      result.linear[index] = sum / float(spp);
+    }
+  });
+  return result;
+}
+
+template <class Shader>
+FrameRGBA integrateRectRGBA(int width, int height, int spp, int workers, Shader shade,
+                            uint32_t seed = 0) {
+  if (width < 1 || width > 8192 || height < 1 || height > 8192 || spp < 1 || spp > 4096 ||
+      workers < 1 || workers > 128)
+    throw std::out_of_range("outside render limits");
+  size_t size = size_t(width) * height;
+  FrameRGBA result{std::vector<V>(size), std::vector<float>(size), uint64_t(size) * spp};
+  detail::parallelRows(height, workers, [&](int y) {
+    for (int x = 0; x < width; ++x) {
+      size_t index = size_t(y) * width + x;
+      uint32_t pixel = hash32(uint32_t(index) ^ seed);
+      V sum;
+      float alphaSum = 0;
+      for (int j = 0; j < spp; ++j) {
+        auto s = shade(x, y, Samples{pixel, j});
+        if (!std::isfinite(s.rgb.x + s.rgb.y + s.rgb.z + s.alpha))
+          throw std::runtime_error("non-finite RGBA radiance");
+        float a = sat(s.alpha);
+        // Premultiply during pixel averaging so transparent sky never darkens
+        // or dilutes silhouette edges when unpremultiplied.
+        sum += vmin(s.rgb, 10) * a;
+        alphaSum += a;
+      }
+      float a = alphaSum / float(spp);
+      result.alpha[index] = a;
+      result.linear[index] = a > 1e-5f ? sum / alphaSum : V(0);
+    }
+  });
   return result;
 }
 

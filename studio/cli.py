@@ -195,7 +195,7 @@ class Session:
         fields(
             opts,
             "out",
-            "width spp workers depth webgpu allow_software progressive vapor photo",
+            "width height spp workers depth webgpu allow_software progressive vapor photo",
         )
         gpu = opts.get("webgpu", False)
         allow = opts.get("allow_software", False)
@@ -204,21 +204,26 @@ class Session:
             "allow_software requires webgpu",
         )
         w = count(opts.get("width", 512 if draft else 2048), 1, 4096)
+        h = count(opts.get("height", w), 1, 4096)
         spp = count(opts.get("spp", 1 if draft else 16))
         workers = count(opts.get("workers", 0), 0, 128)
         depth = count(opts.get("depth", 1 if draft or gpu else 2), 0, 2)
         extra = []
+        rgba = False
         if "photo" in opts:
             require(
                 not gpu and "depth" not in opts,
                 "Photoreal is CPU only; use bounces instead of depth",
             )
             extra = list(photo.settings(opts["photo"], self.model.materials))
+            rgba = bool(opts["photo"].get("shadow_catcher", False))
         path = opts["out"]
         require(
             isinstance(path, str) and path.endswith((".png", ".ppm", ".exr")),
             "choose .png, .ppm or .exr",
         )
+        if rgba:
+            require(path.endswith(".png"), "shadow_catcher requires .png output")
         if "progressive" in opts:
             folder = opts["progressive"]
             require(
@@ -256,8 +261,8 @@ class Session:
         meta = {"backend": "cpu"}
         if gpu:
             require(
-                w <= 2048 and depth == 1 and not workers,
-                "WebGPU needs width <= 2048, depth 1 and no worker override",
+                w <= 2048 and h == w and depth == 1 and not workers,
+                "WebGPU needs square width <= 2048, depth 1 and no worker override",
             )
             args = ["node", ROOT / "examples/compute/studio.mjs", str(w), str(spp)]
             if allow:
@@ -277,12 +282,17 @@ class Session:
                     "backend": "photoreal",
                     "bounces": opts["photo"].get("bounces", 7),
                 }
+            cmd_name = (
+                "photo-rgba"
+                if rgba
+                else ("photo-" if extra else "") + ("linear" if linear else "pixels")
+            )
             rgb = self.request(
                 tokens(
                     [
-                        ("photo-" if extra else "")
-                        + ("linear" if linear else "pixels"),
+                        cmd_name,
                         w,
+                        h,
                         spp,
                         workers,
                         depth,
@@ -292,19 +302,25 @@ class Session:
                 )
             )
         render_ms = elapsed(start)
-        require(len(rgb) == w * w * (12 if linear else 3), "incomplete pixels")
+        stride = 12 if linear else (4 if rgba else 3)
+        require(len(rgb) == w * h * stride, "incomplete pixels")
         body = (
-            export.exr(w, rgb)
+            export.exr(w, rgb, h)
             if linear
             else (
-                export.png(w, rgb)
-                if path.endswith(".png")
-                else f"P6\n{w} {w}\n255\n".encode() + rgb
+                export.png_rgba(w, h, rgb)
+                if rgba
+                else (
+                    export.png(w, rgb, h)
+                    if path.endswith(".png")
+                    else f"P6\n{w} {h}\n255\n".encode() + rgb
+                )
             )
         )
         return dict(
             **save(path, body),
             width=w,
+            **({"height": h} if h != w else {}),
             spp=spp,
             **({} if extra else {"depth": depth}),
             **meta,
@@ -400,7 +416,7 @@ def main():
         if name == "benchmark":
             p.add_argument("--runs", type=int, default=5)
         if name in ("preview", "render", "benchmark"):
-            for key in ("width", "spp", "workers", "depth"):
+            for key in ("width", "height", "spp", "workers", "depth"):
                 p.add_argument("--" + key, type=int)
     args = parser.parse_args()
     binary = ROOT / "build/studio"
@@ -454,6 +470,7 @@ def main():
                 in (
                     "out",
                     "width",
+                    "height",
                     "spp",
                     "workers",
                     "depth",

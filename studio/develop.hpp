@@ -10,47 +10,55 @@ struct Develop {
     float distance = 0, variance = 0;
     int object = -1;
   };
-  int w;
+  int w, h;
   std::vector<Guide> guides;
-  explicit Develop(int width) : w(width), guides(w * w) {}
+  explicit Develop(int width) : w(width), h(width), guides(size_t(w) * h) {}
+  Develop(int width, int height) : w(width), h(height), guides(size_t(w) * h) {}
   void add(int x, int y, V radiance) {
-    guides[y * w + x].variance += sq(photo::luma(vmin(radiance, 10)));
+    guides[size_t(y) * w + x].variance += sq(photo::luma(vmin(radiance, 10)));
   }
-  void filter(Frame &frame, int spp, int workers, const PhotoSet &set, const Lens &pinhole) {
-    auto &colors = frame.linear;
-    detail::parallelRows(w, workers, [&](int y) {
+  void buildGuides(const std::vector<V> &colors, int spp, int workers, const PhotoSet &set,
+                   const Lens &pinhole) {
+    detail::parallelRows(h, workers, [&](int y) {
       for (int x = 0; x < w; ++x) {
-        int i = y * w + x;
+        size_t i = size_t(y) * w + x;
         auto &a = guides[i];
-        Ray ray = pinhole.ray((x + .5f) / w, (y + .5f) / w, {0, 0});
+        Ray ray = pinhole.ray((x + .5f) / w, (y + .5f) / h, {0, 0});
         V ground;
-        auto h = set.mesh->trace(ray, visible, set.plane(ray, &ground));
-        a.distance = h.t;
-        if (h.id >= 0) {
-          auto v = set.mesh->sample(h);
+        auto hit = set.mesh->trace(ray, visible, set.plane(ray, &ground));
+        a.distance = hit.t;
+        if (hit.id >= 0) {
+          auto v = set.mesh->sample(hit);
           a.object = int(v.attr.x + .5f);
           a.normal = v.n;
-        } else if (h.t < 1e14f)
+        } else if (hit.t < 1e14f) {
+          a.object = -2;
           a.normal = ground;
-        else
+        } else {
+          a.object = -1;
           a.normal = {0, 0, 1};
+        }
         a.variance = max(0.f, a.variance / spp - sq(photo::luma(colors[i]))) / max(spp - 1, 1);
       }
     });
+  }
+  void filter(Frame &frame, int spp, int workers, const PhotoSet &set, const Lens &pinhole) {
+    auto &colors = frame.linear;
+    buildGuides(colors, spp, workers, set, pinhole);
     std::vector<V> buffer(colors.size());
     for (int step : {1, 2, 4}) {
-      detail::parallelRows(w, workers, [&](int y) {
+      detail::parallelRows(h, workers, [&](int y) {
         for (int x = 0; x < w; ++x) {
-          int i = y * w + x;
+          size_t i = size_t(y) * w + x;
           const auto &a = guides[i];
           V sum = colors[i];
           float total = 1;
           for (int v = -2; v <= 2; ++v)
             for (int u = -2; u <= 2; ++u) {
               int X = x + u * step, Y = y + v * step;
-              if ((!u && !v) || X < 0 || X >= w || Y < 0 || Y >= w)
+              if ((!u && !v) || X < 0 || X >= w || Y < 0 || Y >= h)
                 continue;
-              int j = Y * w + X;
+              size_t j = size_t(Y) * w + X;
               const auto &b = guides[j];
               if (a.object != b.object)
                 continue;
@@ -68,6 +76,58 @@ struct Develop {
         }
       });
       colors.swap(buffer);
+    }
+  }
+  void filterRGBA(FrameRGBA &frame, int spp, int workers, const PhotoSet &set,
+                  const Lens &pinhole) {
+    auto &colors = frame.linear;
+    auto &alpha = frame.alpha;
+    buildGuides(colors, spp, workers, set, pinhole);
+    std::vector<V> bufRgb(colors.size());
+    std::vector<float> bufAlpha(alpha.size());
+    for (int step : {1, 2, 4}) {
+      detail::parallelRows(h, workers, [&](int y) {
+        for (int x = 0; x < w; ++x) {
+          size_t i = size_t(y) * w + x;
+          const auto &a = guides[i];
+          if (a.object == -1) {
+            bufRgb[i] = colors[i];
+            bufAlpha[i] = alpha[i];
+            continue;
+          }
+          V sumRgb = colors[i];
+          float sumA = alpha[i], total = 1;
+          for (int v = -2; v <= 2; ++v)
+            for (int u = -2; u <= 2; ++u) {
+              int X = x + u * step, Y = y + v * step;
+              if ((!u && !v) || X < 0 || X >= w || Y < 0 || Y >= h)
+                continue;
+              size_t j = size_t(Y) * w + X;
+              const auto &b = guides[j];
+              if (a.object != b.object)
+                continue;
+              float normal = sat(dot(a.normal, b.normal));
+              float z = abs(a.distance - b.distance) / (.005f + .018f * a.distance * step);
+              float weight = expf(-.55f * (u * u + v * v) - 12 * (1 - normal) - sq(z));
+              if (a.object >= 0) {
+                V delta = colors[i] - colors[j];
+                float sigma = (a.variance + b.variance) * 3.f / step +
+                              sq(.002f + .014f * photo::luma(colors[i]));
+                weight *= expf(-dot(delta, delta) / (3 * sigma));
+              } else {
+                float da = alpha[i] - alpha[j];
+                weight *= expf(-sq(da) / .018f);
+              }
+              sumRgb += colors[j] * weight;
+              sumA += alpha[j] * weight;
+              total += weight;
+            }
+          bufRgb[i] = a.object >= 0 ? sumRgb / total : V(0);
+          bufAlpha[i] = a.object >= 0 ? alpha[i] : sumA / total;
+        }
+      });
+      colors.swap(bufRgb);
+      alpha.swap(bufAlpha);
     }
   }
 };

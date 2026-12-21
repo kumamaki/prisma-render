@@ -11,6 +11,7 @@ using namespace prisma;
 struct Ink {
   V color;
   float metal, rough, ior, grain, coat, anisotropy;
+  V emission{};
 };
 struct Instance {
   std::shared_ptr<const Mesh> shape;
@@ -142,7 +143,8 @@ struct Scene {
     if (materials.empty())
       throw std::invalid_argument("empty palette");
     for (auto &m : materials)
-      m = {r.vec(), r.number(), r.number(), r.number(), r.number(), r.number(), r.number()};
+      m = {r.vec(),    r.number(), r.number(), r.number(),
+           r.number(), r.number(), r.number(), r.vec()};
     std::vector<Instance> next(r.count(2048));
     if (next.empty())
       throw std::invalid_argument("no parts");

@@ -66,12 +66,12 @@ struct Maps {
 };
 
 struct Texture {
-  enum Pattern { Plain, Wood, Brushed, Glaze, Foam, Liquid };
+  enum Pattern { Plain, Wood, Brushed, Glaze, Foam, Liquid, Concrete };
   int pattern;
   V u, v, axis;
   float scale, amount;
   const Map *color, *roughness, *normal, *height;
-  Texture(Reader &r, Maps &maps) : pattern(r.count(Liquid)) {
+  Texture(Reader &r, Maps &maps) : pattern(r.count(Concrete)) {
     int plane = r.count(2);
     u = plane == 2 ? V(0, 1, 0) : V(1, 0, 0);
     v = plane == 0 ? V(0, 1, 0) : V(0, 0, 1);
@@ -140,6 +140,16 @@ struct Texture {
       auto f = field(p * V(2.9f, .38f, 2.9f));
       bump = f.grad * .042f;
       m.color *= 1 + .53f * f.value;
+    } else if (pattern == Concrete) {
+      // Cast architectural concrete: broad trowel mottle, fine mineral aggregate,
+      // and sparse formwork micro-pinholes.
+      float broad = noise(p * .18f) * .6f + noise(p * .52f) * .4f;
+      auto aggregate = field(p * 3.8f);
+      auto fine = field(p * 11.5f);
+      float pore = smooth(.58f, .86f, noise(p * 2.7f + V(9.1f, -3.4f, 5.7f)));
+      m.color *= std::clamp(1.f + .095f * broad + .042f * aggregate.value - .14f * pore, .68f, 1.18f);
+      m.rough += .06f + .05f * aggregate.value + .07f * pore;
+      bump = aggregate.grad * .014f + fine.grad * .009f;
     }
     m.color = vmin(m.color, 1);
     m.rough = sat(m.rough);
@@ -156,6 +166,6 @@ inline Ink floorInk(V p, V color, float rough, bool marble, V &n) {
              .03f * noise(q * 28);
     n = unit(n + field(q * 57).grad * .004f);
   }
-  return {vmin(color, 1), 0, rough, 1, 0, 0, 0};
+  return {vmin(color, 1), 0, rough, 1, 0, 0, 0, {}};
 }
 } // namespace workbench
