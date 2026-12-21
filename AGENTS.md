@@ -15,6 +15,7 @@ Keep it short and true. When a task changes a command, folder or rule below, upd
 - Studio: `make check-studio` checks the worker and the JSON CLI. See `docs/studio.md` for optional CSG, `docs/compute.md` for Studio WebGPU and `benchmarks/espresso/README.md` for the offline proof. Use fresh output paths.
 - Portrait: `make check-portrait` tests the opt-in C++ helpers and Mira example. See `docs/portrait.md` for CPU timings, fresh PNGs and first-hit diagnostics. Keep the reference and fitted landmarks in `examples/portrait/`, not in the library.
 - Photoreal: run `make check-photo` for the opt-in CPU path tracer and `make check-studio` for Fast regressions. See `docs/photoreal.md` and `benchmarks/espresso/photo/` for the three shots and separate Cycles control.
+- Product: `make check-product` for `prisma::product`, page-aware stills with a separate accent layer. Glass is `openpbr::Params`; materials and lights stay in the calling scene.
 - Knot: `make check-knot` for CPU. Optional WebGPU for Knot and Atelier in `examples/compute/`: follow `docs/compute.md` to build the exporter and run `python3 tests/check_gpu.py`. Do not report software adapter timings as hardware speed.
 - For optics and CLI edits, run `make check-atelier`. Use `python3 benchmarks/atelier/report.py` to read the archive, not to time a new render.
 - On the MDX fleet host, builds, typechecks, lint and tests run through `test-remote run <slug> -- <command>`, never as bare commands.

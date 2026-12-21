@@ -161,3 +161,12 @@ check-geoanim: build/test-geoanim build/bench-geoanim
 check-editor: build/studio
 	python3 tests/check_editor.py
 # === /studio-interactive ===
+
+# === product ===
+build/test-product: tests/product.cpp $(HEADERS) | build
+	$(CXX) $(CXXFLAGS) -Iinclude -pthread $< -o $@
+
+.PHONY: check-product
+check-product: build/test-product
+	./build/test-product
+# === /product ===
