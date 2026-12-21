@@ -6,9 +6,10 @@ namespace workbench {
 // pinhole guide. Filtering is optional and never applied to linear EXR.
 struct Develop {
   struct Guide {
-    V normal;
+    V normal, albedo{1};
     float distance = 0, variance = 0;
     int object = -1;
+    bool demodulate = false, sharp = false;
   };
   int w, h;
   std::vector<Guide> guides;
@@ -27,10 +28,27 @@ struct Develop {
         V ground;
         auto hit = set.mesh->trace(ray, visible, set.plane(ray, &ground));
         a.distance = hit.t;
+        a.albedo = V(1);
+        a.demodulate = false;
+        a.sharp = false;
         if (hit.id >= 0) {
           auto v = set.mesh->sample(hit);
-          a.object = int(v.attr.x + .5f);
+          int objId = int(v.attr.x + .5f);
+          a.object = objId;
           a.normal = v.n;
+          const auto &obj = set.scene.objects[objId];
+          Ink m = set.scene.palette[obj.ink];
+          if (m.ior > 1) {
+            a.sharp = true;
+          } else {
+            V n = v.n;
+            set.textures[obj.ink].apply(m, n, v.local, obj.axes);
+            bool emissive = m.emission.x > 0 || m.emission.y > 0 || m.emission.z > 0;
+            if (!emissive && m.metal < .5f && m.rough > .35f) {
+              a.demodulate = true;
+              a.albedo = vmax(m.color, V(.04f));
+            }
+          }
         } else if (hit.t < 1e14f) {
           a.object = -2;
           a.normal = ground;
@@ -45,12 +63,19 @@ struct Develop {
   void filter(Frame &frame, int spp, int workers, const PhotoSet &set, const Lens &pinhole) {
     auto &colors = frame.linear;
     buildGuides(colors, spp, workers, set, pinhole);
+    for (size_t i = 0; i < colors.size(); ++i)
+      if (guides[i].demodulate)
+        colors[i] = colors[i] / guides[i].albedo;
     std::vector<V> buffer(colors.size());
     for (int step : {1, 2, 4}) {
       detail::parallelRows(h, workers, [&](int y) {
         for (int x = 0; x < w; ++x) {
           size_t i = size_t(y) * w + x;
           const auto &a = guides[i];
+          if (a.sharp) {
+            buffer[i] = colors[i];
+            continue;
+          }
           V sum = colors[i];
           float total = 1;
           for (int v = -2; v <= 2; ++v)
@@ -77,12 +102,18 @@ struct Develop {
       });
       colors.swap(buffer);
     }
+    for (size_t i = 0; i < colors.size(); ++i)
+      if (guides[i].demodulate)
+        colors[i] = colors[i] * guides[i].albedo;
   }
   void filterRGBA(FrameRGBA &frame, int spp, int workers, const PhotoSet &set,
                   const Lens &pinhole) {
     auto &colors = frame.linear;
     auto &alpha = frame.alpha;
     buildGuides(colors, spp, workers, set, pinhole);
+    for (size_t i = 0; i < colors.size(); ++i)
+      if (guides[i].demodulate)
+        colors[i] = colors[i] / guides[i].albedo;
     std::vector<V> bufRgb(colors.size());
     std::vector<float> bufAlpha(alpha.size());
     for (int step : {1, 2, 4}) {
@@ -90,7 +121,7 @@ struct Develop {
         for (int x = 0; x < w; ++x) {
           size_t i = size_t(y) * w + x;
           const auto &a = guides[i];
-          if (a.object == -1) {
+          if (a.object == -1 || a.sharp) {
             bufRgb[i] = colors[i];
             bufAlpha[i] = alpha[i];
             continue;
@@ -129,6 +160,9 @@ struct Develop {
       colors.swap(bufRgb);
       alpha.swap(bufAlpha);
     }
+    for (size_t i = 0; i < colors.size(); ++i)
+      if (guides[i].demodulate)
+        colors[i] = colors[i] * guides[i].albedo;
   }
 };
 } // namespace workbench
