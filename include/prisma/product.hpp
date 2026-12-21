@@ -85,7 +85,7 @@ struct Shot {
   int max_events = 96;
   float exposure = 1;
   float sample_limit = 12;
-  V page{1}; // sRGB-encoded page background
+  V page{1}; // sRGB-encoded page background, in whole 8-bit steps
   bool denoise = true;
 };
 
@@ -772,6 +772,16 @@ inline void cover(V target, V under, float opacity, uint8_t *texel) {
 }
 } // namespace detail
 
+// Rounds to display steps with a different threshold per pixel, so a slow fade mixes two steps
+// instead of forming rings. A colour that is already a whole step never moves.
+inline V dither(V encoded, uint32_t pixel) {
+  auto step = [&](float value, uint32_t channel) {
+    float shift = .98f * (u01(hash32(hash32(pixel) + channel)) - .5f);
+    return std::clamp(floorf(value * 255 + .5f + shift), 0.f, 255.f) / 255;
+  };
+  return {step(encoded.x, 0), step(encoded.y, 1), step(encoded.z, 2)};
+}
+
 // What a browser shows for a texel with normal blending.
 inline V composite(const uint8_t *texel, V under) {
   float a = texel[3] / 255.f;
@@ -869,6 +879,10 @@ inline Layers develop(const Plates &plates, float exposure, V page) {
       throw std::invalid_argument("plates disagree on size");
   if (plates.clear.size() != n || plates.covered.size() != n)
     throw std::invalid_argument("plates disagree on size");
+  for (int k = 0; k < 3; ++k)
+    if (abs(page[k] * 255 - roundf(page[k] * 255)) > .005f)
+      // Dithering would speckle the open page.
+      throw std::invalid_argument("page colour is not a whole 8-bit step");
   Layers out{plates.width, plates.height, std::vector<uint8_t>(n * 4), std::vector<uint8_t>(n * 4)};
   for (size_t i = 0; i < n; ++i) {
     // The curve is not linear, so it applies to the covered part and coverage blends the result.
@@ -877,9 +891,10 @@ inline Layers develop(const Plates &plates, float exposure, V page) {
       float covered = plates.covered[i];
       return covered > 0 ? film(light * (exposure / covered)) * covered : V(0);
     };
-    V dim = encode(display(plates.studio[i]) + plates.page_studio[i]);
-    V lit = encode(display(plates.studio[i] + plates.accent[i]) + plates.page_studio[i] +
-                   plates.page_accent[i]);
+    V dim = dither(encode(display(plates.studio[i]) + plates.page_studio[i]), uint32_t(i));
+    V lit = dither(encode(display(plates.studio[i] + plates.accent[i]) + plates.page_studio[i] +
+                          plates.page_accent[i]),
+                   uint32_t(i));
     uint8_t *base = &out.base[i * 4];
     detail::cover(dim, page, 1 - plates.clear[i], base);
     detail::cover(lit, composite(base, page), 0, &out.glow[i * 4]);

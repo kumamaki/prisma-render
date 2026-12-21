@@ -1,5 +1,6 @@
 #include <prisma/geometry.hpp>
 #include <prisma/product.hpp>
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 
@@ -137,7 +138,8 @@ float toSrgb(double x) {
 }
 double toLinear(double x) { return x <= .04045 ? x / 12.92 : std::pow((x + .055) / 1.055, 2.4); }
 
-// Each texel, composited by a browser in sRGB, must land on the light it stands for.
+// Composited by a browser in sRGB, a flat area must average to the light it stands for, even
+// between two display steps. That is what keeps slow fades free of rings.
 void layersReproduceTheTarget() {
   struct Case {
     const char *name;
@@ -147,36 +149,57 @@ void layersReproduceTheTarget() {
   const Case cases[] = {{"open page", V(1), V(0), 1},
                         {"shadow", V(.55f, .56f, .58f), V(0), 1},
                         {"added light", V(1.06f, 1.03f, 1.01f), V(0), 1},
+                        {"end of a fade", V(1.004f, 1.003f, 1.002f), V(.003f, .001f, 0), 1},
                         {"tinted glass", V(.42f, .61f, .55f), V(0), .42f},
                         {"accent on a shadow", V(.5f), V(.4f, .18f, .02f), 1},
                         {"accent behind glass", V(.3f, .34f, .33f), V(.6f, .25f, .03f), .3f}};
-  for (V page : {V(.961f, .953f, .945f), V(.047f, .039f, .031f)})
+  constexpr int side = 64, count = side * side;
+  for (V page : {V(240, 236, 228) / 255.f, V(16, 12, 9) / 255.f})
     for (auto &c : cases) {
       V linear(float(toLinear(page.x)), float(toLinear(page.y)), float(toLinear(page.z)));
-      Plates plates{1, 1, {V(0)}, {V(0)}, {linear * c.keep}, {linear * c.accent}, {c.clear}, {0}};
+      auto fill = [](auto value) { return std::vector(size_t(count), value); };
+      Plates plates{side,
+                    side,
+                    fill(V(0)),
+                    fill(V(0)),
+                    fill(linear * c.keep),
+                    fill(linear * c.accent),
+                    fill(c.clear),
+                    fill(0.f)};
       auto layers = develop(plates, 1, page);
-      auto over = [](const std::vector<uint8_t> &t, V under) {
+      auto over = [](const uint8_t *t, V under) {
         float a = t[3] / 255.f;
         return V(t[0], t[1], t[2]) * (a / 255) + under * (1 - a);
       };
-      V base = over(layers.base, page), lit = over(layers.glow, base);
+      V base, lit;
+      float opacity = 0;
+      for (size_t i = 0; i < count; ++i) {
+        opacity = max(opacity, (layers.base[i * 4 + 3] + layers.glow[i * 4 + 3]) / 255.f);
+        V shown = over(&layers.base[i * 4], page);
+        base += shown / float(count);
+        lit += over(&layers.glow[i * 4], shown) / float(count);
+      }
+      // An 8-bit texel colour is off by half a step at most, scaled by its opacity.
+      const float tolerance = (.05f + .5f * opacity) / 255;
       for (int k = 0; k < 3; ++k) {
         float wantBase = toSrgb(min(1.0, double(linear[k]) * c.keep[k]));
         float wantLit = toSrgb(min(1.0, double(linear[k]) * (c.keep[k] + c.accent[k])));
-        if (abs(base[k] - wantBase) > 1.01f / 255 || abs(lit[k] - wantLit) > 1.01f / 255) {
+        if (abs(base[k] - wantBase) > tolerance || abs(lit[k] - wantLit) > tolerance) {
           std::cerr << "FAIL " << c.name << " channel " << k << ": base " << base[k] * 255 << "/"
                     << wantBase * 255 << ", lit " << lit[k] * 255 << "/" << wantLit * 255 << "\n";
           std::exit(1);
         }
       }
       if (c.clear == 1 && c.keep.x == 1 && c.accent.x == 0)
-        check(layers.base[3] == 0 && layers.glow[3] == 0, "an untouched page stays transparent");
+        check(std::all_of(layers.base.begin(), layers.base.end(), [](int b) { return b == 0; }) &&
+                  layers.base == layers.glow,
+              "an untouched page stays transparent");
     }
 }
 
 // A half-covered pixel is the average of the full object and the page, with no bright outline.
 void silhouettesBlend() {
-  const V page(.961f, .953f, .945f), light(.5f, .45f, .4f);
+  const V page = V(240, 236, 228) / 255.f, light(.5f, .45f, .4f);
   auto shown = [&](float covered) {
     V behind(float(toLinear(page.x)), float(toLinear(page.y)), float(toLinear(page.z)));
     Plates p{
@@ -267,7 +290,7 @@ void stillIsDeterministicAndGrounded() {
   shot.width = 96;
   shot.height = 72;
   shot.spp = 24;
-  shot.page = V(.96f, .95f, .94f);
+  shot.page = V(240, 236, 228) / 255.f;
   auto take = [&](int workers) {
     shot.workers = workers;
     return develop(expose(stage, lens, shot), 1, shot.page);
