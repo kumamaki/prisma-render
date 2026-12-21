@@ -121,7 +121,11 @@ struct Develop {
         for (int x = 0; x < w; ++x) {
           size_t i = size_t(y) * w + x;
           const auto &a = guides[i];
-          if (a.object == -1 || a.sharp) {
+          // Never filter sky, sharp glass, or partially-covered silhouette edge pixels
+          // (where some subpixel samples hit geometry and others hit floor/sky).
+          bool isEdge = (a.object < 0 && photo::luma(colors[i]) > 1e-4f) ||
+                        (a.object >= 0 && alpha[i] < .999f);
+          if (a.object == -1 || a.sharp || isEdge) {
             bufRgb[i] = colors[i];
             bufAlpha[i] = alpha[i];
             continue;
@@ -135,7 +139,9 @@ struct Develop {
                 continue;
               size_t j = size_t(Y) * w + X;
               const auto &b = guides[j];
-              if (a.object != b.object)
+              bool bEdge = (b.object < 0 && photo::luma(colors[j]) > 1e-4f) ||
+                           (b.object >= 0 && alpha[j] < .999f);
+              if (a.object != b.object || b.sharp || bEdge)
                 continue;
               float normal = sat(dot(a.normal, b.normal));
               float z = abs(a.distance - b.distance) / (.005f + .018f * a.distance * step);
@@ -153,7 +159,7 @@ struct Develop {
               sumA += alpha[j] * weight;
               total += weight;
             }
-          bufRgb[i] = a.object >= 0 ? sumRgb / total : V(0);
+          bufRgb[i] = a.object >= 0 ? sumRgb / total : colors[i];
           bufAlpha[i] = a.object >= 0 ? alpha[i] : sumA / total;
         }
       });
