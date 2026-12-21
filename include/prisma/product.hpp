@@ -680,11 +680,13 @@ inline void cover(V target, V under, float opacity, uint8_t *texel) {
   for (int k = 0; k < 3; ++k)
     texel[k] = steps ? uint8_t(sat((target[k] - under[k] * (1 - a)) / a) * 255 + .5f) : 0;
 }
+} // namespace detail
+
+// What a browser shows for a texel with normal blending.
 inline V composite(const uint8_t *texel, V under) {
   float a = texel[3] / 255.f;
   return V(texel[0], texel[1], texel[2]) * (a / 255) + under * (1 - a);
 }
-} // namespace detail
 
 template <class S, class Camera>
 Plates expose(const S &stage, const Camera &lens, const Shot &shot) {
@@ -790,7 +792,7 @@ inline Layers develop(const Plates &plates, float exposure, V page) {
                    plates.page_accent[i]);
     uint8_t *base = &out.base[i * 4];
     detail::cover(dim, page, 1 - plates.clear[i], base);
-    detail::cover(lit, detail::composite(base, page), 0, &out.glow[i * 4]);
+    detail::cover(lit, composite(base, page), 0, &out.glow[i * 4]);
   }
   return out;
 }
