@@ -10,6 +10,7 @@
 #include "reconstruct.hpp"
 #include "render.hpp"
 #include "studio.hpp"
+#include <array>
 #include <optional>
 
 namespace prisma::product {
@@ -615,7 +616,34 @@ private:
 };
 
 namespace detail {
+// One surface seen by the first hits of a pixel. Normal and depth are sums over its samples.
+struct Patch {
+  uint32_t id = 0;
+  int samples = 0;
+  V normal{};
+  float depth = 0;
+};
+// Pixels rarely show more than three surfaces. Later ones join the last patch.
+struct Pixel {
+  std::array<Patch, 3> patches{};
+  int count = 0;
+
+  void add(const aov::AovSample &s) {
+    int i = 0;
+    while (i < count && patches[i].id != s.instance_id)
+      ++i;
+    if (i == int(patches.size()))
+      --i;
+    else if (i == count)
+      patches[count++].id = s.instance_id;
+    Patch &p = patches[i];
+    ++p.samples;
+    p.normal += s.shading_normal;
+    p.depth += s.depth;
+  }
+};
 struct Guides {
+  std::vector<Pixel> pixels;
   std::vector<V> albedo, normal;
   std::vector<float> depth;
   std::vector<uint32_t> id;
@@ -643,6 +671,62 @@ template <class S> aov::AovSample guide(const S &stage, Ray ray) {
   return s;
 }
 
+// Filtered colour of the surface in `patch`, from the nearest pixels that show nothing else.
+inline std::optional<V> surfaceNear(const std::vector<V> &image, const Guides &guides, int width,
+                                    int height, int x, int y, const Patch &patch) {
+  const V normal = patch.normal / float(patch.samples);
+  const float depth = patch.depth / float(patch.samples);
+  for (int reach = 1; reach <= 3; ++reach) {
+    V sum;
+    float total = 0;
+    for (int Y = max(0, y - reach); Y <= min(height - 1, y + reach); ++Y)
+      for (int X = max(0, x - reach); X <= min(width - 1, x + reach); ++X) {
+        const size_t j = size_t(Y) * width + X;
+        if (guides.pixels[j].count != 1 || guides.id[j] != patch.id)
+          continue;
+        // Separate layers can share a material, so the donor must also lie on the same surface.
+        if (depth > 0 && abs(guides.depth[j] - depth) > .02f * depth)
+          continue;
+        float facing = depth > 0 ? sat(dot(normal, guides.normal[j])) : 1.f;
+        float weight = (.05f + facing * facing) / float(sq(X - x) + sq(Y - y));
+        sum += image[j] * weight;
+        total += weight;
+      }
+    if (total > 0)
+      return sum / total;
+  }
+  return {};
+}
+
+// The filter cannot match a pixel that mixes surfaces, which would leave a noisy outline. Such a
+// pixel is the blend of its clean neighbours by exact coverage. Slivers without a clean
+// neighbour keep their own samples.
+inline void rebuildSilhouettes(std::vector<V> &image, const Guides &guides, int width, int height,
+                               int workers) {
+  const std::vector<V> filtered = image;
+  prisma::detail::parallelRows(height, workers, [&](int y) {
+    for (int x = 0; x < width; ++x) {
+      const size_t i = size_t(y) * width + x;
+      const Pixel &pixel = guides.pixels[i];
+      if (pixel.count < 2)
+        continue;
+      V sum;
+      int samples = 0;
+      bool complete = true;
+      for (int k = 0; k < pixel.count && complete; ++k) {
+        const Patch &patch = pixel.patches[k];
+        auto color = surfaceNear(filtered, guides, width, height, x, y, patch);
+        complete = color.has_value();
+        if (complete)
+          sum += *color * float(patch.samples);
+        samples += patch.samples;
+      }
+      if (complete)
+        image[i] = sum / float(samples);
+    }
+  });
+}
+
 inline std::vector<V> smooth(const aov::Film &film, const Guides &guides, bool stone, int workers) {
   reconstruct::FrameBuffers frame;
   frame.width = film.width();
@@ -660,7 +744,13 @@ inline std::vector<V> smooth(const aov::Film &film, const Guides &guides, bool s
   config.sigma_color_min = .002f;
   config.demodulate_albedo = stone;
   config.workers = workers;
-  return reconstruct::denoise_atrous(frame, config);
+  // Rounded edges turn faster than the default tolerance allows, which leaves the kernel's grid
+  // showing along every bevel.
+  config.sigma_normal = 24;
+  config.iterations = 5;
+  auto image = reconstruct::denoise_atrous(frame, config);
+  rebuildSilhouettes(image, guides, int(frame.width), int(frame.height), workers);
+  return image;
 }
 
 // Smallest straight-alpha texel, at least `opacity`, that shows `target` over `under`.
@@ -712,6 +802,7 @@ Plates expose(const S &stage, const Camera &lens, const Shot &shot) {
   std::vector<int> hits(size_t(w) * h);
   detail::Guides guides;
   guides.id.assign(size_t(w) * h, 0);
+  guides.pixels.resize(size_t(w) * h);
 
   prisma::detail::parallelRows(h, shot.workers, [&](int y) {
     for (int x = 0; x < w; ++x) {
@@ -735,12 +826,11 @@ Plates expose(const S &stage, const Camera &lens, const Shot &shot) {
         auto g = detail::guide(stage, ray);
         first.add_sample(i, g);
         hits[i] += g.instance_id == detail::page_id ? 0 : 1;
-        if (step == 0)
-          guides.id[i] = g.instance_id;
-        else if (guides.id[i] != g.instance_id)
-          // A silhouette pixel matches no neighbour, so its antialiasing stays exact.
-          guides.id[i] = detail::edge_id + uint32_t(i);
+        guides.pixels[i].add(g);
       }
+      // A silhouette pixel gets an id of its own, so the filter neither reads nor blurs it.
+      const auto &pixel = guides.pixels[i];
+      guides.id[i] = pixel.count == 1 ? pixel.patches[0].id : detail::edge_id + uint32_t(i);
     }
   });
 

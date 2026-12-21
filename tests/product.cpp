@@ -192,6 +192,51 @@ void silhouettesBlend() {
           "a silhouette pixel blends object and page");
 }
 
+// An outline pixel shows its surface at the brightness of the pixels just inside, even when each
+// pixel holds only a few noisy samples.
+void outlinesAreClean() {
+  Mesh mesh = geometry::box({1, 1, 1});
+  for (auto &f : mesh.faces)
+    f.kind = Crystal;
+  mesh.build();
+  Dielectric frosted(1, glass(.3f, V(.98f), V(expf(-1.f)), .2f));
+  Stage stage{mesh,
+              {},
+              {{{0, 0, .1f}, .1f, V(40)}},
+              std::nullopt,
+              [&](const Vertex &) -> const Dielectric & { return frosted; },
+              [](const Vertex &, V n) { return Opaque{V(0), n}; },
+              [](V, bool) { return V(0); }};
+  // Rolled, so the outline crosses pixels at every coverage.
+  Lens lens({0, 0, 6}, {0, 0, 0}, 18, 0, unit(V(.3f, 1, 0)));
+  Shot shot;
+  shot.width = shot.height = 96;
+  shot.spp = 16;
+  auto plates = expose(stage, lens, shot);
+  float error = 0;
+  int outline = 0;
+  for (int y = 2; y < 94; ++y)
+    for (int x = 2; x < 94; ++x) {
+      size_t i = size_t(y) * 96 + x;
+      if (plates.covered[i] < .25f || plates.covered[i] == 1)
+        continue;
+      float inside = 0;
+      int count = 0;
+      for (int dy = -2; dy <= 2; ++dy)
+        for (int dx = -2; dx <= 2; ++dx)
+          if (size_t j = size_t(y + dy) * 96 + x + dx; plates.covered[j] == 1) {
+            inside += plates.accent[j].x;
+            ++count;
+          }
+      if (!count)
+        continue;
+      error += abs(plates.accent[i].x / plates.covered[i] * count / inside - 1);
+      ++outline;
+    }
+  check(outline > 100, "the scene has an outline");
+  check(error / outline < .1f, "outlines carry no sampling noise");
+}
+
 // One still with floor, glass and accent: same bytes for any worker count, shadow under the
 // object, and an untouched page away from it.
 void stillIsDeterministicAndGrounded() {
@@ -244,7 +289,9 @@ int main() {
   scatteringConservesEnergy();
   softboxMatchesBruteForce();
   sealedAccentMatchesBruteForce();
+  outlinesAreClean();
   stillIsDeterministicAndGrounded();
-  std::cout << "PASS product: layers, silhouettes, scattering energy, light sampling, floor and "
+  std::cout << "PASS product: layers, silhouettes, outlines, scattering energy, light sampling, "
+               "floor and "
                "determinism\n";
 }
