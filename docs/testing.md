@@ -14,6 +14,14 @@ For [Knot and Atelier WebGPU](compute.md), run `python3 tests/check_gpu.py` afte
 Use `python3 tests/check_gpu.py --benchmark hardware.json` for a matched hardware test.
 Software validation is not a hardware speed measurement.
 
+## Portrait
+
+Run `make check-portrait` for projection, signed flow, surface attachment,
+ribbons, coverage and the [Mira](portrait.md) CPU example. A no-strand
+control must give an empty mask even though the texture contains hair.
+`make benchmark-portrait` measures geometry, acceleration structure and
+sampling separately. Neither target changes Studio or requires a GPU.
+
 ## Photoreal
 
 Run `make check-photo` for the HDR reader, direction PDFs, scattering, white-furnace energy,

@@ -11,6 +11,7 @@ dependencies. The benchmarks are separate from both.
 | [WebGPU](compute.md) (optional) | Core and Atelier tools, Node.js 24; pnpm 11 and a Metal or Vulkan device for the Node renderer |
 | [Studio](studio.md) and [Espresso](../benchmarks/espresso/README.md) | Core tools, Python 3.9+, little-endian CPU. Optional CSG needs Python 3.11+ and two wheels; optional offline viewer bundling uses Node.js 24 and pnpm. |
 | [Photoreal](photoreal.md) and [Espresso V2](../benchmarks/espresso/photo/README.md) | Same as Studio. The CPU path tracer and the results reader need neither Blender nor third-party Python packages. Blender is only needed to generate new Cycles references or to check GLB imports. |
+| [Portrait](portrait.md) | Core tools for the header, Python 3.9+ standard library for the example and measurements |
 | [Atelier](../benchmarks/atelier/README.md) | Core tools; Python 3.9+ for measurement scripts |
 | Berry POP PNGs | Core tools plus Node.js 24, pnpm 11, Python 3.9+ (standard library only) |
 | [Interactive viewer](viewer.md) | GNU Make, Node.js, pnpm, a local HTTP server and a WebGL 2 browser |

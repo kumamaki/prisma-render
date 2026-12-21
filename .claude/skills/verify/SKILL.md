@@ -17,4 +17,5 @@ Run from the repository root. On the MDX fleet, run commands through test-remote
 8. For Studio run `make check-studio`. For optional booleans run `make check-csg` after the setup in `docs/studio.md`. For Studio WebGPU use `python3 tests/studio_gpu.py` or add `--allow-software` for validation only.
 9. Follow `benchmarks/espresso/README.md` to generate the offline Espresso viewer. Run `node tests/espresso-view.cjs build/espresso/Prisma-Espresso.html` with Playwright 1.56.1. Inspect both finishes and compare the tray, dial and lever in motion. Distinguish Three.js previews from CPU renders.
 10. For Photoreal, run `make check-photo` and `python3 benchmarks/espresso/photo/takes.py build/photo --width 96 --spp 8` in a fresh output directory. Check all three outputs and compare Fast against the previous baseline. See `docs/photoreal.md` for full-size frames.
-11. Report the commands and any skipped checks. These are offline files, not a deployment.
+11. For Portrait, run `make check-portrait` and `python3 examples/portrait/render.py --out build/mira` with a new output directory. Compare the front and turn with the neutral fibers and mask views. Use `make benchmark-portrait` for matched CPU measurements. See `docs/portrait.md`.
+12. Report the commands and any skipped checks. These are offline files, not a deployment.

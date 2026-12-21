@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>Prisma Studio Editor</title>
+  <link rel="icon" href="/editor/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/editor/styles.css">
+  <!-- scene_pack.mjs is shared with the Node runtime; its PNG writer imports node:zlib.
+       The browser never calls that writer, so the specifier maps to a tiny shim. -->
+  <script type="importmap">
+    { "imports": { "node:zlib": "/editor/src/zlib-shim.js" } }
+  </script>
+  <script type="module" src="/editor/app.js"></script>
+</head>
+<body data-tab="scene">
+  <a class="skip" href="#viewport">Skip to viewport</a>
+  <header class="topbar" aria-label="Editor toolbar">
+    <div class="topbar__row topbar__row--primary">
+      <div class="brand" aria-label="Prisma Studio">
+        <svg class="brand__mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 22 20H2Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 8v12M7 20l5-12 5 12" fill="none" stroke="currentColor" stroke-width="1.4" opacity=".55"/></svg>
+        <span class="brand__name">Prisma Studio</span>
+      </div>
+      <label class="field field--scene">
+        <span class="sr-only">Scene</span>
+        <select id="scene-select" aria-label="Scene"></select>
+      </label>
+      <button class="btn btn--ghost" id="import-btn" type="button" title="Import .glb, .gltf, .obj or Studio .json">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9m0 0-3.5-3.5M10 12l3.5-3.5M4 14v2h12v-2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Import</span>
+      </button>
+      <input id="import-file" type="file" accept=".glb,.gltf,.obj,.json" hidden>
+      <div class="spacer"></div>
+      <button class="btn btn--primary" id="render-btn" type="button" title="Photoreal CPU render in the live worker">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="10" cy="10" r="2.4" fill="currentColor"/></svg>
+        <span>Render Photoreal</span>
+      </button>
+    </div>
+    <div class="topbar__row topbar__row--tools" role="toolbar" aria-label="Viewport tools">
+      <div class="seg" role="radiogroup" aria-label="Viewport mode" id="mode-seg">
+        <button type="button" role="radio" data-mode="pbr" aria-checked="false">WebGPU PBR</button>
+        <button type="button" role="radio" data-mode="pathtrace" aria-checked="false">Path Trace</button>
+        <button type="button" role="radio" data-mode="fast" aria-checked="true">Studio Fast</button>
+      </div>
+      <div class="seg" role="radiogroup" aria-label="Transform gizmo" id="gizmo-seg">
+        <button type="button" role="radio" data-gizmo="translate" aria-checked="true">Translate <kbd>W</kbd></button>
+        <button type="button" role="radio" data-gizmo="rotate" aria-checked="false">Rotate <kbd>E</kbd></button>
+        <button type="button" role="radio" data-gizmo="scale" aria-checked="false">Scale <kbd>R</kbd></button>
+      </div>
+      <div class="history" aria-label="History">
+        <button class="btn btn--icon" id="undo-btn" type="button" title="Undo (Ctrl+Z)" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5 3 9l4 4M3.5 9H12a4.5 4.5 0 0 1 0 9h-2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Undo</span><span class="count" id="undo-count">0</span>
+        </button>
+        <button class="btn btn--icon" id="redo-btn" type="button" title="Redo (Ctrl+Shift+Z)" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m13 5 4 4-4 4m3.5-4H8a4.5 4.5 0 0 0 0 9h2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Redo</span><span class="count" id="redo-count">0</span>
+        </button>
+      </div>
+      <dl class="telemetry" aria-label="Live worker telemetry">
+        <div><dt>Worker PID</dt><dd id="t-pid">-</dd></div>
+        <div><dt>BVH</dt><dd id="t-bvh" class="bvh">-</dd></div>
+        <div><dt>Update</dt><dd id="t-ms">-</dd></div>
+        <div class="telemetry__backend"><dt>Backend</dt><dd id="t-backend">detecting</dd></div>
+      </dl>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <aside class="panel panel--tree" aria-labelledby="tree-title" data-panel="scene">
+      <div class="panel__head">
+        <h2 id="tree-title">Scene</h2>
+        <span class="panel__meta" id="tree-meta"></span>
+      </div>
+      <label class="search">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m13 13 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        <span class="sr-only">Search parts</span>
+        <input id="tree-search" type="search" placeholder="Search parts" autocomplete="off" spellcheck="false">
+      </label>
+      <ul class="tree" id="tree" role="tree" aria-label="Scene hierarchy"></ul>
+    </aside>
+
+    <section class="viewport" id="viewport" aria-label="3D viewport" tabindex="-1">
+      <canvas id="gl-canvas" class="layer" aria-hidden="true"></canvas>
+      <canvas id="gpu-canvas" class="layer" aria-hidden="true" hidden></canvas>
+      <img id="frame-img" class="layer layer--frame" alt="" hidden>
+      <canvas id="overlay" class="layer layer--overlay" role="img" aria-label="Viewport. Drag to orbit, right drag or shift drag to pan, wheel to zoom, click to pick."></canvas>
+      <div class="vp-hud vp-hud--tl">
+        <span class="chip" id="vp-mode">Studio Fast</span>
+        <span class="chip chip--quiet" id="vp-info"></span>
+      </div>
+      <div class="vp-hud vp-hud--tr">
+        <button class="btn btn--glass" id="frame-btn" type="button" title="Frame selection (F)">Frame</button>
+        <button class="btn btn--glass" id="reset-btn" type="button" title="Reset to scene camera">Reset</button>
+      </div>
+      <div class="vp-hud vp-hud--bl" id="vp-pick" aria-live="polite"></div>
+      <div class="compare" id="compare" hidden>
+        <img id="compare-img" alt="Photoreal CPU render of the current view">
+        <div class="compare__handle" id="compare-handle" role="slider" tabindex="0" aria-label="Compare Photoreal and live viewport" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"></div>
+        <div class="compare__meta">
+          <strong>Photoreal CPU</strong>
+          <span id="compare-meta"></span>
+          <button class="btn btn--glass btn--sm" id="compare-close" type="button">Close</button>
+        </div>
+        <span class="compare__tag compare__tag--left">Photoreal</span>
+        <span class="compare__tag compare__tag--right">Live</span>
+      </div>
+      <div class="busy" id="busy" hidden><span class="busy__dot"></span><span id="busy-text">Rendering</span></div>
+    </section>
+
+    <aside class="panel panel--inspector" aria-labelledby="insp-title" data-panel="inspector">
+      <div class="panel__head">
+        <h2 id="insp-title">Inspector</h2>
+        <span class="panel__meta" id="insp-meta">No selection</span>
+      </div>
+      <div class="inspector" id="inspector">
+        <p class="empty">Click an object in the viewport or pick a part in the scene tree.</p>
+      </div>
+    </aside>
+
+    <section class="timeline" aria-label="Timeline">
+      <button class="btn btn--icon btn--play" id="play-btn" type="button" aria-pressed="false" title="Play or pause (Space)">
+        <svg class="i-play" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4v12l10-6Z" fill="currentColor"/></svg>
+        <svg class="i-pause" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4h3v12H6zM11 4h3v12h-3z" fill="currentColor"/></svg>
+        <span class="sr-only">Play</span>
+      </button>
+      <output class="timecode" id="timecode" for="scrubber">0.00 s</output>
+      <div class="track" id="track">
+        <div class="track__ticks" id="ticks" aria-hidden="true"></div>
+        <div class="track__keys" id="keys" aria-hidden="true"></div>
+        <input type="range" id="scrubber" min="0" max="4" step="0.01" value="0" aria-label="Time in seconds">
+      </div>
+      <button class="btn btn--ghost btn--sm" id="key-btn" type="button" title="Add a keyframe for the selected part at the current time" disabled>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m10 3 7 7-7 7-7-7Z" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+        <span>Key</span>
+      </button>
+    </section>
+
+    <nav class="tabs" aria-label="Panels">
+      <button type="button" data-tab-btn="scene" aria-pressed="true">Scene</button>
+      <button type="button" data-tab-btn="inspector" aria-pressed="false">Inspector</button>
+    </nav>
+  </main>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
