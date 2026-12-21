@@ -42,6 +42,9 @@ struct Params {
   V transmission_color{1.f, 1.f, 1.f};
   float transmission_depth = 0.f;
   int32_t transmission_priority = 0;
+  // Scattering albedo-density over transmission_depth. Zero keeps the interior clear.
+  V transmission_scatter{0.f, 0.f, 0.f};
+  float transmission_scatter_anisotropy = 0.f;
 
   // Subsurface scattering (random walk)
   float subsurface_weight = 0.f;
@@ -533,7 +536,7 @@ class BSDF {
   float p_sheen_ = 0.f;
   float p_coat_ = 0.f;
   float p_spec_ = 0.f;
-  float p_trans_ = 0.f;
+  float p_interface_ = 0.f; // rough dielectric, reflection and refraction together
   float p_diff_ = 1.f;
 
   // Cached per-material thin-film directional reflectance table (populated only when active).
@@ -605,29 +608,30 @@ class BSDF {
             std::pow(max(1e-5f, tint.z), path)};
   }
 
+  // Chance that a sampled microfacet of a rough dielectric reflects. The macroscopic normal
+  // cannot decide this: past its critical angle, tilted facets still let light out.
+  float interface_reflection(float wo_h) const {
+    const float f = fresnel_dielectric(wo_h, ext_ior_, max(1.f, p_.specular_ior));
+    const float refracted = (1.f - f) * sat(p_.transmission_weight);
+    return f / max(1e-8f, f + refracted);
+  }
+
   // Compute exact lobe probabilities so sample() and pdf() agree identically.
   void init_sampling_weights() {
     if (transmissive_) {
-      if (delta_trans_) {
-        p_sheen_ = p_coat_ = p_diff_ = 0.f;
-        const float f = fresnel_dielectric(wo_.z, ext_ior_, max(1.f, p_.specular_ior));
-        p_spec_ = f;
-        p_trans_ = 1.f - f;
+      p_diff_ = 0.f;
+      if (delta_trans_)
         return;
-      }
       const float f = fresnel_dielectric(wo_.z, ext_ior_, max(1.f, p_.specular_ior));
       const float wc = sat(p_.coat_weight);
       const float ws = sheen_max_;
       const float w_s = ws * 0.25f;
       const float w_c = wc * fresnel_schlick_scalar(wo_.z, coat_f0_);
-      const float w_sp = f;
-      const float w_tr = (1.f - f) * sat(p_.transmission_weight);
-      const float total = max(1e-6f, w_s + w_c + w_sp + w_tr);
+      const float w_i = f + (1.f - f) * sat(p_.transmission_weight);
+      const float total = max(1e-6f, w_s + w_c + w_i);
       p_sheen_ = w_s / total;
       p_coat_ = w_c / total;
-      p_spec_ = w_sp / total;
-      p_trans_ = w_tr / total;
-      p_diff_ = 0.f;
+      p_interface_ = w_i / total;
       return;
     }
 
@@ -655,7 +659,6 @@ class BSDF {
     p_sheen_ = w_s / total;
     p_coat_ = w_c / total;
     p_spec_ = w_sp / total;
-    p_trans_ = 0.f;
     p_diff_ = w_d / total;
   }
 
@@ -732,14 +735,14 @@ class BSDF {
   }
 
   float spec_pdf_local(V wi) const {
-    if (p_spec_ <= 0.f || wi.z <= 0.f || wo_.z <= 0.f)
+    if (wi.z <= 0.f || wo_.z <= 0.f)
       return 0.f;
     const V h = unit(wo_ + wi);
     return ggx_vndf_pdf(wo_, h, ax_, ay_);
   }
 
   float trans_pdf_local(V wi) const {
-    if (!transmissive_ || delta_trans_ || p_trans_ <= 0.f || wi.z >= 0.f || wo_.z <= 0.f)
+    if (wi.z >= 0.f || wo_.z <= 0.f)
       return 0.f;
     const float eta_i = ext_ior_;
     const float eta_t = max(1.f, p_.specular_ior);
@@ -758,7 +761,7 @@ class BSDF {
       return 0.f;
     const float pdf_h = ggx_G1(wo_, ax_, ay_) * wo_h * ggx_D(h, ax_, ay_) / max(wo_.z, 1e-8f);
     const float jac = (eta_t * eta_t * std::abs(wi_h)) / (denom * denom);
-    return pdf_h * jac;
+    return (1.f - interface_reflection(wo_h)) * pdf_h * jac;
   }
 
   float eval_pdf_local(V wi) const {
@@ -772,10 +775,12 @@ class BSDF {
         pdf += p_coat_ * coat_pdf_local(wi);
       if (p_spec_ > 0.f)
         pdf += p_spec_ * spec_pdf_local(wi);
+      if (p_interface_ > 0.f)
+        pdf += p_interface_ * interface_reflection(dot(wo_, unit(wo_ + wi))) * spec_pdf_local(wi);
       if (p_diff_ > 0.f)
         pdf += p_diff_ * (wi.z / pi);
-    } else if (wi.z < 0.f && p_trans_ > 0.f) {
-      pdf += p_trans_ * trans_pdf_local(wi);
+    } else if (wi.z < 0.f && p_interface_ > 0.f) {
+      pdf += p_interface_ * trans_pdf_local(wi);
     }
     return pdf;
   }
@@ -1015,15 +1020,15 @@ public:
     } else if ((c -= p_coat_) < p_spec_) {
       const V h = ggx_sample_vndf(wo_, ax_, ay_, u1, u2);
       wi = reflect(-wo_, h);
-    } else if ((c -= p_spec_) < p_trans_) {
+    } else if ((c -= p_spec_) < p_interface_) {
       const V h = ggx_sample_vndf(wo_, ax_, ay_, u1, u2);
-      const float eta_i = ext_ior_;
-      const float eta_t = max(1.f, p_.specular_ior);
-      if (!refract_dir(wo_, h, eta_i / eta_t, wi)) {
-        // Total internal reflection fallback on sampled microfacet
+      if (c < p_interface_ * interface_reflection(dot(wo_, h))) {
         wi = reflect(-wo_, h);
       } else {
-        transmitted = (wi.z < 0.f);
+        transmitted = refract_dir(wo_, h, ext_ior_ / max(1.f, p_.specular_ior), wi);
+        // Total internal reflection leaves no refracted share, so only rounding lands here.
+        if (!transmitted)
+          return {};
       }
     } else {
       // Cosine-weighted upper hemisphere for diffuse base

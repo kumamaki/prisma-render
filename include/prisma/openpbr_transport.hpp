@@ -144,6 +144,14 @@ struct MediumEntry {
       const V c = vmax(V(1e-4f), clamp01(p.transmission_color));
       const float inv_d = 1.f / p.transmission_depth;
       e.sigma_a = {-std::log(c.x) * inv_d, -std::log(c.y) * inv_d, -std::log(c.z) * inv_d};
+      e.sigma_s = vmax(V(0.f), p.transmission_scatter) * inv_d;
+      e.sigma_a = e.sigma_a - e.sigma_s;
+      // transmission_color sets total extinction. When scattering alone exceeds it, OpenPBR
+      // lifts all channels together so absorption stays physical and keeps its hue.
+      const float lowest = min(e.sigma_a.x, min(e.sigma_a.y, e.sigma_a.z));
+      if (lowest < 0.f)
+        e.sigma_a += V(-lowest);
+      e.g = std::clamp(p.transmission_scatter_anisotropy, -0.95f, 0.95f);
     }
     return e;
   }
