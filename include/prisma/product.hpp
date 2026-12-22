@@ -772,14 +772,16 @@ inline void cover(V target, V under, float opacity, uint8_t *texel) {
 }
 } // namespace detail
 
-// Rounds to display steps with a different threshold per pixel, so a slow fade mixes two steps
-// instead of forming rings. A colour that is already a whole step never moves.
-inline V dither(V encoded, uint32_t pixel) {
-  auto step = [&](float value, uint32_t channel) {
-    float shift = .98f * (u01(hash32(hash32(pixel) + channel)) - .5f);
+// Rounds to display steps with a threshold that varies over a 4x4 tile, so a slow fade mixes two
+// steps instead of forming rings. Random thresholds look the same but make the image files
+// several times larger. A colour that is already a whole step never moves.
+inline V dither(V encoded, int x, int y) {
+  constexpr int tile[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+  const float shift = (float(tile[y & 3][x & 3]) + .5f) / 16 - .5f;
+  auto step = [&](float value) {
     return std::clamp(floorf(value * 255 + .5f + shift), 0.f, 255.f) / 255;
   };
-  return {step(encoded.x, 0), step(encoded.y, 1), step(encoded.z, 2)};
+  return {step(encoded.x), step(encoded.y), step(encoded.z)};
 }
 
 // What a browser shows for a texel with normal blending.
@@ -891,10 +893,11 @@ inline Layers develop(const Plates &plates, float exposure, V page) {
       float covered = plates.covered[i];
       return covered > 0 ? film(light * (exposure / covered)) * covered : V(0);
     };
-    V dim = dither(encode(display(plates.studio[i]) + plates.page_studio[i]), uint32_t(i));
+    const int x = int(i % size_t(plates.width)), y = int(i / size_t(plates.width));
+    V dim = dither(encode(display(plates.studio[i]) + plates.page_studio[i]), x, y);
     V lit = dither(encode(display(plates.studio[i] + plates.accent[i]) + plates.page_studio[i] +
                           plates.page_accent[i]),
-                   uint32_t(i));
+                   x, y);
     uint8_t *base = &out.base[i * 4];
     detail::cover(dim, page, 1 - plates.clear[i], base);
     detail::cover(lit, composite(base, page), 0, &out.glow[i * 4]);
