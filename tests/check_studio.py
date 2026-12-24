@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 import struct
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -354,6 +355,14 @@ def small_scene(root):
     bench = run("benchmark", scene, "--width", "53", "--runs", "3", "--workers", "2")
     assert len(bench["ms"]) == 3 and bench["median_ms"] == sorted(bench["ms"])[1]
     assert len(bench["sha256"]) == 64
+    auto = run("benchmark", scene, "--width", "53", "--runs", "2", "--device", "auto")
+    assert auto["requested_device"] == "auto" and auto["device"] == "cpu"
+    assert "threshold" in auto["device_fallback"] and auto["sha256"] == bench["sha256"]
+    photo = run("benchmark", scene, "--width", "32", "--runs", "2", "--device", "cpu",
+                "--photo", ROOT / "examples/studio/tabletop.json")
+    assert photo["backend"] == "photoreal" and "depth" not in photo
+    run("preview", scene, "--device", "gpu", "--depth", "2", "--out", root / "forced.png", ok=False)
+    assert not (root / "forced.png").exists()
     for path, value in (
         ("parts.cheek.mirror", '"w"'),
         ("parts.cheek.mirror", "null"),
@@ -470,7 +479,54 @@ def volume(root):
     assert not (root / "no.png").exists()
 
 
+def views(root):
+    """Four framed views, scaled lights and notes from the product guide's helper."""
+
+    def call(scene, out, ok=True):
+        p = subprocess.run(
+            [sys.executable, ROOT / "studio/views.py", scene, "--width", "96", "--out", out],
+            capture_output=True,
+            timeout=45,
+        )
+        result = json.loads(p.stdout)
+        assert not p.stderr and (p.returncode == 0) == ok == result["ok"], (p, result)
+        return result
+
+    result = call(ROOT / "examples/studio/mill.json", root / "mill")
+    assert result["notes"] == [] and all(Path(v).stat().st_size for v in result["views"])
+    light = json.loads(Path(result["photo"]["paper"]).read_text())
+    assert light["textures"]["wood"] == {"pattern": "wood"} and light["bounces"] == 8
+    call(ROOT / "examples/studio/mill.json", root / "mill", ok=False)
+
+    def ball(**place):
+        return {"shape": "sphere", "radius": 10, "material": "glass", **place}
+
+    scene = {
+        "version": 1,
+        "camera": {"eye": [0, 50, 200], "target": [0, 10, 0], "fov": 30},
+        "materials": {"glass": {"preset": "opticalGlass"}},
+        "parts": {
+            "low": ball(pos=[0, 15, 0]),
+            "mover": ball(
+                motion=[{"time": t, "pos": [200 * t, 15, 0], "rot": [0, 0, 0]} for t in (0, 1)]
+            ),
+        },
+    }
+    path = root / "ball.json"
+    path.write_text(json.dumps(scene))
+    result = call(path, root / "ball")
+    # Size describes the current pose. The camera is centred on all of them.
+    assert result["size_mm"][0] < 21 and abs(result["camera"]["target"][0] - 100) < 1, result
+    assert "5 mm above the floor" in result["notes"][0], result
+    assert json.loads(Path(result["photo"]["paper"]).read_text())["bounces"] == 24
+    path.write_text("{}")
+    assert "missing" in call(path, root / "empty", ok=False)["error"]
+
+
 def main():
+    devices = run("devices")
+    assert devices["worker_built"] and devices["default"] == "cpu"
+    assert devices["gpu_available"] == (not devices["software"] and not devices["reason"])
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         glb = root / "machine.glb"
@@ -512,6 +568,7 @@ def main():
         editable(root, glb)
         linear_export(root)
         volume(root)
+        views(root)
         print(
             "PASS Studio: CLI, atomic edits, refit vs rebuild, GLB round-trip, HDR, topology and motion"
         )

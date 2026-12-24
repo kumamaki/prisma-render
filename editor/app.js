@@ -119,19 +119,27 @@ function latestWins(send) {
 // ------------------------------------------------------------------ state sync
 async function refresh() {
   const st = await api.state();
-  const missing = [...new Set(st.objects.map(o => o.shape))].filter(k => !S.meshes.has(k));
+  const active = new Set(S.gl || S.gpu ? st.objects.map(o => o.shape) : []);
+  const next = new Map([...S.meshes].filter(([k]) => active.has(k)));
+  const removed = next.size !== S.meshes.size;
+  const missing = [...active].filter(k => !next.has(k));
   for (let i = 0; i < missing.length; i += 64) {
     const part = await api.meshes(missing.slice(i, i + 64));
     for (const [k, m] of Object.entries(part.meshes)) {
       const pos = new Float32Array(b64ToBytes(m.positions).buffer);
       const nrm = new Float32Array(b64ToBytes(m.normals).buffer);
       const idx = new Uint32Array(b64ToBytes(m.indices).buffer);
-      S.meshes.set(k, { positions: pos, normals: nrm, indices: idx, unit: m.unit_mm });
+      next.set(k, { positions: pos, normals: nrm, indices: idx, unit: m.unit_mm });
     }
   }
+  // A newer edit may have replaced a simulation mesh during the download.
+  // Never display a partial pose or retain geometry from every visited tick.
+  if (next.size !== active.size || st.version < (S.state?.version ?? 0)) return;
   const sceneChanged = !S.state || S.state.scene.id !== st.scene.id;
+  S.meshes = next;
   S.state = st;
   if (sceneChanged) {
+    closeCompare(); // it shows the previous scene
     S.selected = null;
     S.selectedObject = null;
     S.hidden.clear();
@@ -142,10 +150,12 @@ async function refresh() {
     S.cam.minDist = S.sceneRadius * 0.08;
     S.cam.maxDist = S.sceneRadius * 40;
   }
-  pushScene(missing.length > 0 || sceneChanged);
+  pushScene(removed || missing.length > 0 || sceneChanged);
   renderUI(sceneChanged);
   markDirty();
-  schedulePreview();
+  hideFrame();
+  if (S.playing && !S.gl && !S.gpu) await requestPreview(true);
+  else schedulePreview();
   return st;
 }
 
@@ -186,7 +196,8 @@ function pushScene(meshesChanged) {
 
 // ------------------------------------------------------------------ backends
 async function initBackends() {
-  const probe = await probeWebGPU();
+  const cpuOnly = new URLSearchParams(location.search).get('device') === 'cpu';
+  const probe = cpuOnly ? { ok: false, reason: 'CPU requested' } : await probeWebGPU();
   if (probe.ok) {
     try {
       const gpu = new GpuRenderer(ui.gpuCanvas, probe);
@@ -199,11 +210,15 @@ async function initBackends() {
   } else {
     S.gpuError = probe.reason;
   }
-  try {
-    S.gl = new GlRenderer(ui.glCanvas);
-    if (!S.gpu) S.backend = { kind: 'webgl2', label: `WebGL2 fallback + Studio CPU framebuffer` };
-  } catch (err) {
-    if (!S.gpu) S.backend = { kind: 'cpu', label: 'Studio CPU framebuffer' };
+  if (cpuOnly) {
+    S.backend = { kind: 'cpu', label: 'Studio CPU framebuffer' };
+  } else {
+    try {
+      S.gl = new GlRenderer(ui.glCanvas);
+      if (!S.gpu) S.backend = { kind: 'webgl2', label: 'WebGL2 fallback + Studio CPU framebuffer' };
+    } catch (err) {
+      if (!S.gpu) S.backend = { kind: 'cpu', label: 'Studio CPU framebuffer' };
+    }
   }
   for (const b of document.querySelectorAll('#mode-seg button')) {
     const needsGpu = b.dataset.mode !== 'fast';
@@ -223,7 +238,7 @@ function setMode(mode) {
   const names = { pbr: 'WebGPU PBR', pathtrace: 'Path Trace', fast: 'Studio Fast' };
   $('#vp-mode').textContent = names[mode];
   $('#t-backend').textContent = mode === 'fast'
-    ? `${S.gpu ? 'WebGPU' : S.gl ? 'WebGL2' : 'CPU'} + Studio CPU`
+    ? (S.gl ? 'WebGL2 + Studio CPU' : S.gpu ? 'WebGPU + Studio CPU' : 'Studio CPU')
     : S.backend.label;
   $('#t-backend').title = S.backend.label + (S.gpuError ? ` | WebGPU: ${S.gpuError}` : '');
   markDirty();
@@ -305,16 +320,16 @@ function schedulePreview(delay = 160) {
   if (S.mode !== 'fast' || !S.state) return;
   S.previewTimer = setTimeout(requestPreview, delay);
 }
-async function requestPreview() {
-  if (S.mode !== 'fast' || S.dragging) return;
+async function requestPreview(moving = false) {
+  if (S.mode !== 'fast' || (S.dragging && !moving)) return;
   const { w, h, dpr } = viewSize();
-  const width = clamp(Math.round(Math.max(w, h) * Math.min(dpr, 1.25) / 16) * 16, 128, 1024);
+  const width = clamp(Math.round(Math.max(w, h) * Math.min(dpr, 1.25) / 16) * 16, 128, moving ? 256 : 1024);
   const seq = ++S.previewSeq;
   try {
     // First a 1 spp frame for responsiveness, then a 4 spp refinement while idle.
-    for (const spp of [1, 4]) {
+    for (const spp of moving ? [1] : [1, 4]) {
       const r = await api.preview({ width, spp, camera: camSnapshot() });
-      if (seq !== S.previewSeq || S.mode !== 'fast' || S.dragging) return;
+      if (seq !== S.previewSeq || S.mode !== 'fast' || (S.dragging && !moving)) return;
       S.frameUrl = 'data:image/png;base64,' + r.png_base64;
       ui.frame.src = S.frameUrl;
       ui.frame.hidden = false;
@@ -324,9 +339,17 @@ async function requestPreview() {
     if (seq === S.previewSeq) toast(err.message);
   }
 }
+let cameraPreview = false;
 function hideFrame() {
-  S.previewSeq++;
   clearTimeout(S.previewTimer);
+  if (S.state && S.dragging && !S.gl && !S.gpu) {
+    if (!cameraPreview) {
+      cameraPreview = true;
+      requestPreview(true).finally(() => { cameraPreview = false; });
+    }
+    return;
+  }
+  S.previewSeq++;
   if (!ui.frame.hidden && (S.gl || S.gpu)) ui.frame.hidden = true;
 }
 
@@ -656,7 +679,8 @@ function renderInspector(force = false) {
   const head = el('section', { class: 'insp-sec' },
     el('p', { class: 'insp-title', text: key }),
     el('p', { class: 'insp-sub', text: [p.parent ? `parent ${p.parent}` : 'root', p.instances.length > 1 ? `${p.instances.length} instances` : null, S.selectedObject && S.selectedObject !== key ? `picked ${S.selectedObject}` : null].filter(Boolean).join(' | ') }));
-  const tsec = el('section', { class: 'insp-sec', 'aria-label': 'Transform' }, el('h3', {}, el('span', { text: 'Transform' }), el('span', { class: 'row__kind', text: p.animated ? `keyed at ${st.time.toFixed(2)} s` : 'local, mm and deg' })));
+  const motion = p.keys.length ? 'keyed' : 'simulated';
+  const tsec = el('section', { class: 'insp-sec', 'aria-label': 'Transform' }, el('h3', {}, el('span', { text: 'Transform' }), el('span', { class: 'row__kind', text: p.animated ? `${motion} at ${st.time.toFixed(2)} s` : 'local, mm and deg' })));
   tsec.append(vecRow('Pos', p.pos, v => commitEdit({ target: 'part', name: key, transform: { pos: v } }), 0.5));
   tsec.append(vecRow('Rot', p.rot, v => commitEdit({ target: 'part', name: key, transform: { rot: v } }), 1));
   if (p.scalable && !p.animated) {
@@ -680,7 +704,8 @@ function sceneSummary() {
     el('p', { class: 'insp-sub', text: `${st.scene.id}` }),
     el('p', { class: 'insp-sub', text: `${st.stats.triangles} triangles | ${st.stats.shapes} shapes | ${st.stats.materials} materials` }),
     el('p', { class: 'insp-sub', text: `bounds ${b.map(x => Math.round(x)).join(' ')} mm` }),
-    st.scene.import ? el('p', { class: 'note', text: `Imported at ${st.scene.import.mm_per_unit} mm per glTF unit.` }) : null);
+    st.scene.import ? el('p', { class: 'note', text: `Imported at ${st.scene.import.mm_per_unit} mm per unit. Studio Fast and Photoreal show its textures.` }) : null,
+    ...(st.scene.import?.notes ?? []).map(text => el('p', { class: 'note', text })));
 }
 
 function setRangeFill(input) {
@@ -779,12 +804,18 @@ function setTimeUi(t) {
   sc.style.setProperty('--p', `${(t / (S.state?.duration || 4)) * 100}%`);
   $('#timecode').textContent = `${t.toFixed(2)} s`;
 }
-const sendTime = latestWins(t => api.time(t));
+// A tick and its mesh payload must finish together. Advancing the worker
+// between /state and /mesh can otherwise drop a dress or splash mid-frame.
+let timeline = 0;
+const sendTime = latestWins(async ({ t, epoch }) => {
+  if (epoch !== timeline) return;
+  updateTelemetry(await api.time(t));
+  if (epoch === timeline) await refresh();
+});
 async function scrubTo(t) {
   setTimeUi(t);
   try {
-    const r = await sendTime(Math.round(t * 1000) / 1000);
-    if (r) { updateTelemetry(r); await refresh(); }
+    await sendTime({ t: Math.round(t * 1000) / 1000, epoch: timeline });
   } catch (err) {
     toast(err.message);
   }
@@ -807,6 +838,7 @@ function togglePlay(force) {
   b.querySelector('.sr-only').textContent = S.playing ? 'Pause' : 'Play';
   playLast = 0;
   if (S.playing) requestAnimationFrame(playLoop);
+  else schedulePreview(0);
 }
 
 // ------------------------------------------------------------------ top bar + telemetry
@@ -826,6 +858,9 @@ function renderUI(sceneChanged) {
     sel.replaceChildren(...opts);
   }
   sel.value = st.scene.id;
+  const canExport = st.scene.kind === 'studio';
+  $('#export-select').disabled = !canExport;
+  $('#export-select').title = canExport ? 'Download the edited native scene or model' : 'Export requires a native Studio scene';
   $('#t-pid').textContent = String(st.worker.pid);
   const b = $('#t-bvh');
   b.textContent = st.bvh.mode || '-';
@@ -861,6 +896,8 @@ async function history(kind) {
 }
 
 async function loadScene(path) {
+  timeline++;
+  togglePlay(false);
   busy('Loading scene');
   try {
     await api.load(path);
@@ -895,13 +932,20 @@ function frameSelection() {
 async function renderPhotoreal() {
   const btn = $('#render-btn');
   btn.disabled = true;
-  busy('Photoreal CPU render in the live worker');
+  $('#render-spp').disabled = $('#render-device').disabled = true;
+  const device = $('#render-device').value;
+  const spp = Number($('#render-spp').value);
+  busy(`Photoreal · ${device.toUpperCase()} · ${spp} spp`);
   const { w, h, dpr } = viewSize();
   const width = clamp(Math.round(Math.max(w, h) * Math.min(dpr, 1) / 32) * 32, 128, 512);
   try {
-    const r = await api.photoreal({ width, spp: 8, camera: camSnapshot() });
+    const r = await api.photoreal({ width, spp, device, camera: camSnapshot() });
+    const actual = r.device.toUpperCase();
+    const detail = r.device_fallback || r.adapter;
+    if (r.device_fallback) toast(`Auto → CPU: ${r.device_fallback}`, 'info');
     $('#compare-img').src = 'data:image/png;base64,' + r.png_base64;
-    $('#compare-meta').textContent = `${r.width}px | ${r.spp} spp | ${Math.round(r.render_ms)} ms | PID ${r.worker_pid} | BVH ${r.bvh} | ${r.scene_rebuilt ? 'rebuilt' : 'no rebuild'}`;
+    $('#compare-meta').textContent = `${actual} | ${r.width}px | ${r.spp} spp | ${Math.round(r.render_ms)} ms${detail ? ' | ' + detail : ''}`;
+    $('#compare-meta').title = `PID ${r.worker_pid} | BVH ${r.bvh} | ${r.scene_rebuilt ? 'rebuilt' : 'no rebuild'}`;
     $('#compare').hidden = false;
     setSplit(55);
     updateTelemetry(r);
@@ -909,6 +953,7 @@ async function renderPhotoreal() {
     toast(err.message);
   } finally {
     btn.disabled = false;
+    $('#render-spp').disabled = $('#render-device').disabled = false;
     busy(null);
   }
 }
@@ -938,18 +983,39 @@ function closeCompare() { $('#compare').hidden = true; }
 
 // ------------------------------------------------------------------ wiring
 $('#scene-select').addEventListener('change', e => loadScene(e.target.value));
+function downloadUrl(url, filename) {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+}
+$('#save-png').addEventListener('click', () => downloadUrl($('#compare-img').src, 'photoreal.png'));
+$('#export-select').addEventListener('change', async e => {
+  const format = e.target.value;
+  e.target.value = '';
+  if (!format || !S.state) return;
+  if (S.playing) togglePlay(false);
+  try {
+    const request = { format, version: S.state.version };
+    if (format === 'json') request.camera = camSnapshot();
+    const blob = await api.download(request);
+    const url = URL.createObjectURL(blob);
+    downloadUrl(url, 'scene.' + format);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (err) {
+    toast(err.message);
+  }
+});
 $('#import-btn').addEventListener('click', () => $('#import-file').click());
 $('#import-file').addEventListener('change', async e => {
   const file = e.target.files[0];
   e.target.value = '';
   if (!file) return;
-  if (file.size > 32 << 20) { toast('File too large (32 MiB max)'); return; }
+  timeline++;
+  togglePlay(false);
   busy(`Importing ${file.name}`);
   try {
-    const buf = new Uint8Array(await file.arrayBuffer());
-    let bin = '';
-    for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-    await api.upload(file.name, btoa(bin));
+    await api.upload(file);
     S.meshes.clear();
     S.gpuMeshesReady = false;
     S.state = null;

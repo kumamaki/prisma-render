@@ -1,0 +1,103 @@
+{
+  "system": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43",
+  "cpu": "AMD EPYC-Milan Processor",
+  "workers": 3,
+  "width": 128,
+  "spp": 8,
+  "pairs": 3,
+  "worker_sha256": "c0bd4de6e2dd64201464c5626562b1f309a626bd55aa77878f2bd3aed8e9bcae",
+  "results": [
+    {
+      "case": "dial-fast",
+      "backend": "vulkan",
+      "adapter": "SwiftShader driver 5.0.0",
+      "software": true,
+      "cpu_ms": [
+        45.513,
+        42.58,
+        55.775
+      ],
+      "cpu_median_ms": 45.513,
+      "gpu_ms": null,
+      "gpu_median_ms": null,
+      "speedup": null,
+      "ppm_sha256": {
+        "cpu": "bfdc9e702f46bdb68e4b6484d426e311c038765c56cf03b86290aac6f9d2f279",
+        "gpu": "010d2afd261f73ac2b298950fdc28b70a7eadb9691439eee8f5db5055c60719c"
+      },
+      "rmse": 0.01353,
+      "max_channel": 2,
+      "channels_within_2_pct": 100.0,
+      "identical": false
+    },
+    {
+      "case": "dial-photo",
+      "backend": "vulkan",
+      "adapter": "SwiftShader driver 5.0.0",
+      "software": true,
+      "cpu_ms": [
+        154.59,
+        160.118,
+        148.692
+      ],
+      "cpu_median_ms": 154.59,
+      "gpu_ms": null,
+      "gpu_median_ms": null,
+      "speedup": null,
+      "ppm_sha256": {
+        "cpu": "269b8381d16ce031461ab2ec4a6925d8b8b4fbb7e1a1b5e78a35ee23b7652814",
+        "gpu": "cbe207c99bb2dc0ee7a1236059cca74e55a04084af4c2ed2e5693e001fb2524f"
+      },
+      "rmse": 0.10452,
+      "max_channel": 2,
+      "channels_within_2_pct": 100.0,
+      "identical": false
+    },
+    {
+      "case": "espresso-fast",
+      "backend": "vulkan",
+      "adapter": "SwiftShader driver 5.0.0",
+      "software": true,
+      "cpu_ms": [
+        50.365,
+        50.362,
+        44.006
+      ],
+      "cpu_median_ms": 50.362,
+      "gpu_ms": null,
+      "gpu_median_ms": null,
+      "speedup": null,
+      "ppm_sha256": {
+        "cpu": "b4f603da385ec2639ff1964d745516127a5f8b821e7dffa257aeafb0dd0694eb",
+        "gpu": "fc367190ce1da6bacc20c3072785481e715f99b71184dd4b667a05092b67d2d6"
+      },
+      "rmse": 0.00451,
+      "max_channel": 1,
+      "channels_within_2_pct": 100.0,
+      "identical": false
+    },
+    {
+      "case": "espresso-photo",
+      "backend": "vulkan",
+      "adapter": "SwiftShader driver 5.0.0",
+      "software": true,
+      "cpu_ms": [
+        116.272,
+        130.613,
+        147.248
+      ],
+      "cpu_median_ms": 130.613,
+      "gpu_ms": null,
+      "gpu_median_ms": null,
+      "speedup": null,
+      "ppm_sha256": {
+        "cpu": "66f5caf042160499a5724e2da09ac350ca050e94f601b04f57126e7b689e60a0",
+        "gpu": "2f4e99cadfb7239c33b0ed1c0962122045bfc995b1adac9ba30361aabe8d8154"
+      },
+      "rmse": 0.09706,
+      "max_channel": 2,
+      "channels_within_2_pct": 100.0,
+      "identical": false
+    }
+  ]
+}

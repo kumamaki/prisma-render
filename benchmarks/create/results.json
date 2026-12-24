@@ -1,0 +1,630 @@
+{
+  "compiler": "GCC 13.3.0",
+  "fast": {
+    "system": "Linux-6.8.0-151-generic-x86_64-with-glibc2.39",
+    "hardware": {
+      "architecture": "x86_64",
+      "system": "Linux",
+      "python": "3.12.12",
+      "cpu": "AMD EPYC 7413 24-Core Processor",
+      "logical_cpus": 48,
+      "available_cpus": 36
+    },
+    "settings": {
+      "width": 320,
+      "spp": 8,
+      "workers": 3,
+      "device": "cpu"
+    },
+    "binary_sha256": "39572e0e9fad4f1fa5dd7a084a9de6f58d927db4a910b2820013865f77a23222",
+    "crosscheck_workers": 1,
+    "cases": {
+      "perfume": {
+        "triangles": 11504,
+        "pose_s": 0.18,
+        "total_ms": [
+          866.995,
+          904.169,
+          871.119
+        ],
+        "median_ms": 871.119,
+        "median_render_ms": 867.07,
+        "png_sha256": "448b96bcaa83b379c2861b3ea0a39aebf9508276efb6c6dfff325464cbf3e854",
+        "scene_sha256": "8d8691efaac83c53219a1518d7762acb15cbc028ec96763d2209c7b78bb236a9",
+        "photo_sha256": null,
+        "identical_png": true
+      },
+      "berry": {
+        "triangles": 46088,
+        "pose_s": 0.18,
+        "total_ms": [
+          182.647,
+          182.255,
+          185.81
+        ],
+        "median_ms": 182.647,
+        "median_render_ms": 176.952,
+        "png_sha256": "2c7f0938e7084d119d7cd581a0426a954e6603d8c43a51599ef800226a22cdcd",
+        "scene_sha256": "00dd571385b76af32e9de52963ba0bf47e5aaa0fe011b96cb4bb21ae7340a94a",
+        "photo_sha256": null,
+        "identical_png": true
+      },
+      "machine": {
+        "triangles": 55626,
+        "pose_s": 0.18,
+        "total_ms": [
+          183.634,
+          179.123,
+          183.705
+        ],
+        "median_ms": 183.634,
+        "median_render_ms": 177.581,
+        "png_sha256": "f616b66fad88d7153b0d54260845e1c0a65474ef57312ebd364eda6a14693696",
+        "scene_sha256": "717bc87d7ca7f5d5dfb641127a3a28d594f7f3fc5d04700c79b95611526d9a94",
+        "photo_sha256": null,
+        "identical_png": true
+      },
+      "sneaker": {
+        "triangles": 81440,
+        "pose_s": 0.18,
+        "total_ms": [
+          116.142,
+          113.543,
+          114.756
+        ],
+        "median_ms": 114.756,
+        "median_render_ms": 110.979,
+        "png_sha256": "d401ef422eec2c40d74effbb7fb380c296cede985bb58bfa2d7401b5146efe6a",
+        "scene_sha256": "37d5ae002d6f268b140f6802462dc3da608f3f441a5e86a01302fb9eedf635d4",
+        "photo_sha256": null,
+        "identical_png": true
+      },
+      "character": {
+        "triangles": 65500,
+        "pose_s": 0.18,
+        "total_ms": [
+          79.846,
+          79.204,
+          79.246
+        ],
+        "median_ms": 79.246,
+        "median_render_ms": 75.755,
+        "png_sha256": "76363d8617e2b6e05e9931c995f80cdb1e55d7a0c7e4228ecb077b0f092301e1",
+        "scene_sha256": "f5402adf58c14ca1087bb58bfa4597ae6d63e0585f9ac2d53ba8fd516907916b",
+        "photo_sha256": null,
+        "identical_png": true
+      },
+      "dress": {
+        "triangles": 66184,
+        "pose_s": 0.18,
+        "total_ms": [
+          84.067,
+          91.338,
+          86.438
+        ],
+        "median_ms": 86.438,
+        "median_render_ms": 82.74,
+        "png_sha256": "262463fc09d1c7e2ab12fc9eb43d22ba712a362069560ebf13fb911d0011b834",
+        "scene_sha256": "cae7efc552decfa50e86eb883bef9f1c05e1819761282ca4122ec424c77add59",
+        "photo_sha256": null,
+        "identical_png": true
+      },
+      "splash": {
+        "triangles": 79224,
+        "pose_s": 0.133,
+        "total_ms": [
+          786.811,
+          803.035,
+          807.179
+        ],
+        "median_ms": 803.035,
+        "median_render_ms": 798.16,
+        "png_sha256": "18949027ac3e8af0908aa2e01af8b7d4f5998fd8bd470aa3c0198be62fd531c7",
+        "scene_sha256": "3b3e2f6d8276483968ec8578c8fec99ce00d7d3ea75506050fec765a3a07d70b",
+        "photo_sha256": null,
+        "identical_png": true
+      },
+      "duet": {
+        "triangles": 130164,
+        "pose_s": 0.18,
+        "total_ms": [
+          113.491,
+          110.616,
+          112.589
+        ],
+        "median_ms": 112.589,
+        "median_render_ms": 108.015,
+        "png_sha256": "dc268b8758cc504ae4505875d5c06e821281c744d723a43bbb373d90f1d696e3",
+        "scene_sha256": "deb0f9203356784c550a9446d63dda55c0efa9c938b9aa4715cd24b9a5fe4c40",
+        "photo_sha256": null,
+        "identical_png": true
+      }
+    },
+    "replay": {
+      "dress": {
+        "poses": [
+          {
+            "tick": 12,
+            "fresh_ms": 70.458,
+            "incremental_ms": 69.836,
+            "mesh_sha256": "66385ffafcb00949bc1ae774304aa91ee9e6a076aa867044e370d099e2a306e1"
+          },
+          {
+            "tick": 16,
+            "fresh_ms": 83.464,
+            "incremental_ms": 5.762,
+            "mesh_sha256": "b7394584f293bbaf5eb19bb90f1397995cd3fe24517314abcde113717a4e571d"
+          },
+          {
+            "tick": 20,
+            "fresh_ms": 79.379,
+            "incremental_ms": 7.778,
+            "mesh_sha256": "93357bfbef4b560e62489f8d30eac40359cc2a57c144f8e111b774f3f901cd42"
+          },
+          {
+            "tick": 24,
+            "fresh_ms": 75.68,
+            "incremental_ms": 6.67,
+            "mesh_sha256": "a25ad308cf54063def5626627bbfb053cbfeed19ad3cacd2ea5e3f674c014b97"
+          },
+          {
+            "tick": 28,
+            "fresh_ms": 77.495,
+            "incremental_ms": 7.234,
+            "mesh_sha256": "d781a14cff942cbd59a31710d682c939fa3d0302ac5fc2b273aea8827091a46c"
+          },
+          {
+            "tick": 32,
+            "fresh_ms": 79.717,
+            "incremental_ms": 6.739,
+            "mesh_sha256": "32248ee68e08f2d2ac53f207bbe0680079d2a6999f45654aaca579e73e771535"
+          },
+          {
+            "tick": 36,
+            "fresh_ms": 90.648,
+            "incremental_ms": 6.04,
+            "mesh_sha256": "992987896d0dc8eafca4dd4dd7ce56778023b24d45616b5bf74d0768fb35e9da"
+          },
+          {
+            "tick": 40,
+            "fresh_ms": 85.285,
+            "incremental_ms": 5.83,
+            "mesh_sha256": "0e2446bc50ef5706cf49452cd86e596109e9e47303ec59d385736e639b726567"
+          },
+          {
+            "tick": 44,
+            "fresh_ms": 88.129,
+            "incremental_ms": 7.67,
+            "mesh_sha256": "b1ae2e54e4502c81f62a84aa2ce2f4b9c23a7464ab9bf4237651c60e2a5bb4d8"
+          },
+          {
+            "tick": 48,
+            "fresh_ms": 89.852,
+            "incremental_ms": 7.303,
+            "mesh_sha256": "4c723f4099e066e6537072622cd0d0614b1ab439c14feaa29866c1b1af9eb64d"
+          }
+        ],
+        "fresh_ms": 83.464,
+        "incremental_ms": 6.739
+      },
+      "splash": {
+        "poses": [
+          {
+            "tick": 12,
+            "fresh_ms": 42.249,
+            "incremental_ms": 45.428,
+            "mesh_sha256": "2e74d1d13be68c9a8f3d5dcf5487689df25ed4c02e22cbe2e51d4baae48d2137"
+          },
+          {
+            "tick": 16,
+            "fresh_ms": 79.258,
+            "incremental_ms": 74.198,
+            "mesh_sha256": "ece196bf077f0d3e55387e3eee56022f84f7a52b16dae6318710dedce86deb34"
+          },
+          {
+            "tick": 20,
+            "fresh_ms": 92.087,
+            "incremental_ms": 72.803,
+            "mesh_sha256": "afb90b7e89df52344aacfe36d6bbaf356d7dedbead7690dd3be51ccd553dcbd9"
+          },
+          {
+            "tick": 24,
+            "fresh_ms": 98.833,
+            "incremental_ms": 76.479,
+            "mesh_sha256": "8226a71765e7e3d05fc17bcfc4ce58ae815bbbc049bf30ad31f5c05638551d0e"
+          },
+          {
+            "tick": 28,
+            "fresh_ms": 97.984,
+            "incremental_ms": 64.705,
+            "mesh_sha256": "5735d8143bc16db2805721d5bebc868bc22f4aeb464fba8fcf7ece1107918e16"
+          },
+          {
+            "tick": 32,
+            "fresh_ms": 98.763,
+            "incremental_ms": 61.95,
+            "mesh_sha256": "f4075156b5c8c2b93430bcf1c1e9d87f36944e50063204143cd18310c5ac00f6"
+          },
+          {
+            "tick": 36,
+            "fresh_ms": 101.189,
+            "incremental_ms": 60.592,
+            "mesh_sha256": "fb82f5e0d62d6dc6d8ccfc1d48d5908358c845e1625b61b0f3d101cd9c5d8844"
+          },
+          {
+            "tick": 40,
+            "fresh_ms": 112.602,
+            "incremental_ms": 63.575,
+            "mesh_sha256": "a9459666dee154da75d6ff8638eeba497b4a09a79100455569b5711cadc4807f"
+          },
+          {
+            "tick": 44,
+            "fresh_ms": 106.347,
+            "incremental_ms": 63.046,
+            "mesh_sha256": "48dc2f2c66399277899450789ccb4a493d625a4ae72bbd12446b275ffd4261ee"
+          },
+          {
+            "tick": 48,
+            "fresh_ms": 110.444,
+            "incremental_ms": 60.782,
+            "mesh_sha256": "81025fb3ce8a84d45acdeab37b5fbb46100765d9f41cce2019b93f5773b645c2"
+          }
+        ],
+        "fresh_ms": 98.833,
+        "incremental_ms": 63.575
+      }
+    }
+  },
+  "photoreal": {
+    "system": "Linux-6.8.0-151-generic-x86_64-with-glibc2.39",
+    "hardware": {
+      "architecture": "x86_64",
+      "system": "Linux",
+      "python": "3.12.12",
+      "cpu": "AMD EPYC 7413 24-Core Processor",
+      "logical_cpus": 48,
+      "available_cpus": 36
+    },
+    "settings": {
+      "width": 384,
+      "spp": 24,
+      "workers": 3,
+      "device": "cpu"
+    },
+    "binary_sha256": "39572e0e9fad4f1fa5dd7a084a9de6f58d927db4a910b2820013865f77a23222",
+    "crosscheck_workers": 1,
+    "cases": {
+      "perfume": {
+        "triangles": 11504,
+        "pose_s": 0.18,
+        "total_ms": [
+          2466.09,
+          2598.828,
+          2764.639
+        ],
+        "median_ms": 2598.828,
+        "median_render_ms": 2589.87,
+        "png_sha256": "1c1e7704cde625bc56aa5f48ff900df358ff5572596c1a5e6eb7fc860ea9a8e0",
+        "scene_sha256": "8d8691efaac83c53219a1518d7762acb15cbc028ec96763d2209c7b78bb236a9",
+        "photo_sha256": "36f54eda4861a4d18ee338d2e5630cd6b5250c10f2b9c01c04cf5bb69c63d02c",
+        "identical_png": true
+      },
+      "berry": {
+        "triangles": 46088,
+        "pose_s": 0.18,
+        "total_ms": [
+          2803.269,
+          2642.335,
+          2628.377
+        ],
+        "median_ms": 2642.335,
+        "median_render_ms": 2635.175,
+        "png_sha256": "e1cc9026a43b7fbd1432c94cfd652fbee217cf5362a73315f65bd14b0724ad18",
+        "scene_sha256": "00dd571385b76af32e9de52963ba0bf47e5aaa0fe011b96cb4bb21ae7340a94a",
+        "photo_sha256": "e8a14a6f42ca077e23394731365472b8ed5099a0893ce85dad5b6a7d4d34aa0d",
+        "identical_png": true
+      },
+      "machine": {
+        "triangles": 55626,
+        "pose_s": 0.18,
+        "total_ms": [
+          2648.919,
+          2627.187,
+          2626.453
+        ],
+        "median_ms": 2627.187,
+        "median_render_ms": 2619.184,
+        "png_sha256": "7f3506e7ec6d7789261bd66757e43df71d1cefdb443c1a7cf7bedc442f456de5",
+        "scene_sha256": "717bc87d7ca7f5d5dfb641127a3a28d594f7f3fc5d04700c79b95611526d9a94",
+        "photo_sha256": "a0fb2961f715520ad090ac61ceb08de79ee7a7c62444abcea09c6ef2a3753ded",
+        "identical_png": true
+      },
+      "sneaker": {
+        "triangles": 81440,
+        "pose_s": 0.18,
+        "total_ms": [
+          2146.964,
+          2186.896,
+          2201.424
+        ],
+        "median_ms": 2186.896,
+        "median_render_ms": 2181.852,
+        "png_sha256": "694ca34fde3412dc9fc7f7d8c2aeb9cb482ffe993ce22f5364a583751d57eba2",
+        "scene_sha256": "37d5ae002d6f268b140f6802462dc3da608f3f441a5e86a01302fb9eedf635d4",
+        "photo_sha256": "b68bb91982a2dd21b245795d884614eedde87be09bc434df540f2de48885d0f6",
+        "identical_png": true
+      },
+      "character": {
+        "triangles": 65500,
+        "pose_s": 0.18,
+        "total_ms": [
+          2150.074,
+          2165.082,
+          2161.721
+        ],
+        "median_ms": 2161.721,
+        "median_render_ms": 2156.698,
+        "png_sha256": "4fc9cff6179ac3ba22f2fb324eed54d6441bab213bff916a92227a59c004da3d",
+        "scene_sha256": "f5402adf58c14ca1087bb58bfa4597ae6d63e0585f9ac2d53ba8fd516907916b",
+        "photo_sha256": "29d23890f99a1c2b467c67b47f8c68d50a7a4c978ac8f2461f88bb05b265d4f3",
+        "identical_png": true
+      },
+      "dress": {
+        "triangles": 66184,
+        "pose_s": 0.18,
+        "total_ms": [
+          2208.573,
+          2207.259,
+          2139.488
+        ],
+        "median_ms": 2207.259,
+        "median_render_ms": 2200.434,
+        "png_sha256": "420085c4f280c096b4f751f68447e87711ed5715dfcd63185bcbb493382fce42",
+        "scene_sha256": "cae7efc552decfa50e86eb883bef9f1c05e1819761282ca4122ec424c77add59",
+        "photo_sha256": "850f323bb557ce516882d47a3754cdae67e877da2fabf3ec3bf22d4cc754d0d8",
+        "identical_png": true
+      },
+      "splash": {
+        "triangles": 79224,
+        "pose_s": 0.133,
+        "total_ms": [
+          2491.886,
+          2510.528,
+          2472.179
+        ],
+        "median_ms": 2491.886,
+        "median_render_ms": 2485.595,
+        "png_sha256": "24ef532a7f0e03be1adae5c1809ab4ef6607fd9727d56de1d37d404a9b8056dc",
+        "scene_sha256": "3b3e2f6d8276483968ec8578c8fec99ce00d7d3ea75506050fec765a3a07d70b",
+        "photo_sha256": "110619bc50ada92c8a5b5a314913d304da2a6a6dc21a628cfed2ad18bc612712",
+        "identical_png": true
+      },
+      "duet": {
+        "triangles": 130164,
+        "pose_s": 0.18,
+        "total_ms": [
+          2384.499,
+          2398.917,
+          2492.798
+        ],
+        "median_ms": 2398.917,
+        "median_render_ms": 2391.852,
+        "png_sha256": "a1ab0a552a74e27964d20a5797251a21de889881717871cd9d5ef669bcea02ba",
+        "scene_sha256": "deb0f9203356784c550a9446d63dda55c0efa9c938b9aa4715cd24b9a5fe4c40",
+        "photo_sha256": "850f323bb557ce516882d47a3754cdae67e877da2fabf3ec3bf22d4cc754d0d8",
+        "identical_png": true
+      }
+    },
+    "replay": {
+      "dress": {
+        "poses": [
+          {
+            "tick": 12,
+            "fresh_ms": 67.443,
+            "incremental_ms": 65.524,
+            "mesh_sha256": "66385ffafcb00949bc1ae774304aa91ee9e6a076aa867044e370d099e2a306e1"
+          },
+          {
+            "tick": 16,
+            "fresh_ms": 67.546,
+            "incremental_ms": 5.009,
+            "mesh_sha256": "b7394584f293bbaf5eb19bb90f1397995cd3fe24517314abcde113717a4e571d"
+          },
+          {
+            "tick": 20,
+            "fresh_ms": 68.665,
+            "incremental_ms": 5.967,
+            "mesh_sha256": "93357bfbef4b560e62489f8d30eac40359cc2a57c144f8e111b774f3f901cd42"
+          },
+          {
+            "tick": 24,
+            "fresh_ms": 72.03,
+            "incremental_ms": 4.953,
+            "mesh_sha256": "a25ad308cf54063def5626627bbfb053cbfeed19ad3cacd2ea5e3f674c014b97"
+          },
+          {
+            "tick": 28,
+            "fresh_ms": 72.855,
+            "incremental_ms": 5.484,
+            "mesh_sha256": "d781a14cff942cbd59a31710d682c939fa3d0302ac5fc2b273aea8827091a46c"
+          },
+          {
+            "tick": 32,
+            "fresh_ms": 75.688,
+            "incremental_ms": 4.944,
+            "mesh_sha256": "32248ee68e08f2d2ac53f207bbe0680079d2a6999f45654aaca579e73e771535"
+          },
+          {
+            "tick": 36,
+            "fresh_ms": 78.648,
+            "incremental_ms": 6.236,
+            "mesh_sha256": "992987896d0dc8eafca4dd4dd7ce56778023b24d45616b5bf74d0768fb35e9da"
+          },
+          {
+            "tick": 40,
+            "fresh_ms": 79.079,
+            "incremental_ms": 7.142,
+            "mesh_sha256": "0e2446bc50ef5706cf49452cd86e596109e9e47303ec59d385736e639b726567"
+          },
+          {
+            "tick": 44,
+            "fresh_ms": 82.004,
+            "incremental_ms": 7.132,
+            "mesh_sha256": "b1ae2e54e4502c81f62a84aa2ce2f4b9c23a7464ab9bf4237651c60e2a5bb4d8"
+          },
+          {
+            "tick": 48,
+            "fresh_ms": 82.507,
+            "incremental_ms": 7.462,
+            "mesh_sha256": "4c723f4099e066e6537072622cd0d0614b1ab439c14feaa29866c1b1af9eb64d"
+          }
+        ],
+        "fresh_ms": 75.688,
+        "incremental_ms": 5.967
+      },
+      "splash": {
+        "poses": [
+          {
+            "tick": 12,
+            "fresh_ms": 42.565,
+            "incremental_ms": 39.934,
+            "mesh_sha256": "2e74d1d13be68c9a8f3d5dcf5487689df25ed4c02e22cbe2e51d4baae48d2137"
+          },
+          {
+            "tick": 16,
+            "fresh_ms": 81.929,
+            "incremental_ms": 66.362,
+            "mesh_sha256": "ece196bf077f0d3e55387e3eee56022f84f7a52b16dae6318710dedce86deb34"
+          },
+          {
+            "tick": 20,
+            "fresh_ms": 89.061,
+            "incremental_ms": 71.372,
+            "mesh_sha256": "afb90b7e89df52344aacfe36d6bbaf356d7dedbead7690dd3be51ccd553dcbd9"
+          },
+          {
+            "tick": 24,
+            "fresh_ms": 95.164,
+            "incremental_ms": 76.235,
+            "mesh_sha256": "8226a71765e7e3d05fc17bcfc4ce58ae815bbbc049bf30ad31f5c05638551d0e"
+          },
+          {
+            "tick": 28,
+            "fresh_ms": 95.404,
+            "incremental_ms": 65.239,
+            "mesh_sha256": "5735d8143bc16db2805721d5bebc868bc22f4aeb464fba8fcf7ece1107918e16"
+          },
+          {
+            "tick": 32,
+            "fresh_ms": 94.071,
+            "incremental_ms": 62.524,
+            "mesh_sha256": "f4075156b5c8c2b93430bcf1c1e9d87f36944e50063204143cd18310c5ac00f6"
+          },
+          {
+            "tick": 36,
+            "fresh_ms": 97.829,
+            "incremental_ms": 58.484,
+            "mesh_sha256": "fb82f5e0d62d6dc6d8ccfc1d48d5908358c845e1625b61b0f3d101cd9c5d8844"
+          },
+          {
+            "tick": 40,
+            "fresh_ms": 101.564,
+            "incremental_ms": 61.553,
+            "mesh_sha256": "a9459666dee154da75d6ff8638eeba497b4a09a79100455569b5711cadc4807f"
+          },
+          {
+            "tick": 44,
+            "fresh_ms": 108.093,
+            "incremental_ms": 62.531,
+            "mesh_sha256": "48dc2f2c66399277899450789ccb4a493d625a4ae72bbd12446b275ffd4261ee"
+          },
+          {
+            "tick": 48,
+            "fresh_ms": 105.791,
+            "incremental_ms": 59.646,
+            "mesh_sha256": "81025fb3ce8a84d45acdeab37b5fbb46100765d9f41cce2019b93f5773b645c2"
+          }
+        ],
+        "fresh_ms": 95.404,
+        "incremental_ms": 62.531
+      }
+    }
+  },
+  "mask_study": {
+    "lathe": {
+      "training_degrees": [
+        0
+      ],
+      "holdout_degrees": [
+        45,
+        90
+      ],
+      "sha256": "1951d97a4dd7fdaaa58f4465cf19de84f60f2b89a823fcf9c5a8f678748ac7c9",
+      "silhouette_iou": {
+        "0": 0.7569678332601162,
+        "45": 0.8064386497588855,
+        "90": 0.760090909090909
+      }
+    },
+    "loft": {
+      "training_degrees": [
+        0
+      ],
+      "holdout_degrees": [
+        45,
+        90
+      ],
+      "sha256": "f2de25e1e954a4fd5b8d0098ac0c8583427b5204a05b908466eff98994091ee7",
+      "silhouette_iou": {
+        "0": 0.9093828614248247,
+        "45": 0.915362080014648,
+        "90": 0.792660735948241
+      }
+    },
+    "front": {
+      "training_degrees": [
+        0
+      ],
+      "holdout_degrees": [
+        45,
+        90
+      ],
+      "sha256": "af5e66ce21d3894b4657d2953cd38ebc8ccdd091c05af47b3884e58056fc2c07",
+      "silhouette_iou": {
+        "0": 0.9681226496962685,
+        "45": 0.741366147213365,
+        "90": 0.9640846824408468
+      }
+    },
+    "front-side": {
+      "training_degrees": [
+        0,
+        90
+      ],
+      "holdout_degrees": [
+        45
+      ],
+      "sha256": "08013684b7f410be1017e88884f6e5564ee5b881aa08092ca8e3633d3cf01168",
+      "silhouette_iou": {
+        "0": 0.9728842832469775,
+        "45": 0.7155114021223753,
+        "90": 0.9708151132511178
+      }
+    },
+    "inflate": {
+      "training_degrees": [
+        0
+      ],
+      "holdout_degrees": [
+        45,
+        90
+      ],
+      "sha256": "21f7666fc3e3cbd68b896ac75e1421448f5d78d3898b703d2013d1992a70fa16",
+      "silhouette_iou": {
+        "0": 0.969919981309503,
+        "45": 0.8649824171756432,
+        "90": 0.774767488879903
+      }
+    }
+  }
+}

@@ -4,7 +4,7 @@ fn bell(x: f32) -> f32 { return exp(-x*x); }
 
 fn corner(p: vec3i) -> f32 {
   let b = vec3u(p);
-  let h = hash32((b.x*73856093u) ^ (b.y*19349663u) ^ (b.z*83492791u));
+  let h = hash32(b.x*73856093u + b.y*19349663u + b.z*83492791u);
   return f32(h >> 8u)/8388608.0-1;
 }
 

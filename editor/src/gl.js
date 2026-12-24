@@ -144,6 +144,12 @@ export class GlRenderer {
 
   setMeshes(meshes) {
     const gl = this.gl;
+    for (const [key, m] of this.vaos) {
+      if (meshes.has(key)) continue;
+      gl.deleteVertexArray(m.vao);
+      for (const buffer of m.buffers) gl.deleteBuffer(buffer);
+      this.vaos.delete(key);
+    }
     for (const [key, m] of meshes) {
       if (this.vaos.has(key)) continue;
       const vao = gl.createVertexArray();
@@ -162,7 +168,7 @@ export class GlRenderer {
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.indices, gl.STATIC_DRAW);
       gl.bindVertexArray(null);
-      this.vaos.set(key, { vao, count: m.indices.length });
+      this.vaos.set(key, { vao, buffers: [pb, nb, ib], count: m.indices.length });
     }
   }
 

@@ -18,7 +18,7 @@ part without rebuilding the model by hand.
   <a href="benchmarks/espresso/photo/README.md#espresso-v2-in-motion"><strong>Espresso V2 in motion</strong></a> · Photoreal on CPU · 6 seconds at 24 fps
 </p>
 
-[Render Espresso V2](#render-espresso-v2) · [Edit a material](#edit-in-prisma-studio-without-recompiling) · [Build your own scene](#build-your-own-scene) · [Compare CPU times with Cycles](#cpu-benchmarks)
+[Create a product with an agent](#ask-your-coding-agent-for-a-product) · [Render Espresso V2](#render-espresso-v2) · [Edit a material](#edit-in-prisma-studio-without-recompiling) · [Build your own scene](#build-your-own-scene) · [Compare CPU times with Cycles](#cpu-benchmarks)
 
 ## Why use Prisma?
 
@@ -37,18 +37,75 @@ installing Blender, running a browser or opening a 3D editor.
   Switch to **[Photoreal](docs/photoreal.md)** for soft shadows, reflections
   and depth of field on the same geometry.
 
+- **Bring a scene from Blender.** Export a GLB and run
+  `./prisma render room.glb --out out/room.png`. Textures, instances, lights
+  and camera come along. Add a [sun, sky and haze](docs/import.md).
+
 ### When to use Prisma, Blender or Three.js
 
 **Blender and Cycles.** For a scripted product shot, Prisma can handle
 parametric modeling, lighting, mechanical animation and offline rendering
-from start to finish. Choose Blender when you want to sculpt, edit meshes
-visually or build materials in a node editor.
+from start to finish. Choose Blender for visual brush sculpting, manual mesh
+editing, complex character rigs or a material node editor.
 
 **Three.js.** If you only need product images, animation frames or a 3D
 asset, Prisma can generate them without a JavaScript scene or Node.js.
 For an interactive configurator, export an animated GLB from Prisma and
-use [Three.js](benchmarks/espresso/README.md#offline-viewer) to let visitors
-rotate the model in their browser. The viewer uses its own lighting.
+choose a viewer. The [native-backed editor](docs/studio-editor.md) works
+without Three.js. An older [offline demo](benchmarks/espresso/README.md#offline-viewer)
+uses Three.js and its own lighting; it is not part of rendering.
+
+## Ask your coding agent for a product
+
+Clone this repository, open it in Claude Code, Codex or another agent that can
+run commands, and describe what you want:
+
+> Create a pepper mill in turned walnut with a steel dome and a hand crank.
+> Give me a catalog photo and a GLB.
+
+[Create a product from scratch](docs/create-a-product.md) takes the agent from
+the request to a first model, four check views, lighting and the final files.
+It works as a manual for people too.
+
+For an editable starting point, run this from the repository root:
+
+```sh
+make build/studio
+./prisma create sneaker --out out/shoe.json --lighting out/shoe-light.json
+./prisma review out/shoe.json
+./prisma challenge out/shoe.json --photo out/shoe-light.json --out out/shoe-study
+```
+
+Open `out/shoe-study/final.png` and the three check views. Edit the named parts
+and repeat in a new directory. The [native creation guide](docs/agent-creation.md)
+covers the Python API, local MCP tools, reference silhouettes, additive and
+subtractive brushes, articulated figures, cloth, and small liquid simulations.
+The [eight CPU studies](benchmarks/create/README.md) run without Blender,
+Three.js or a GPU. A silhouette is a starting point, not a recovered 3D scan.
+
+Want to edit a study visually? Run `python3 editor/server.py --scene study:dress`
+and open [Studio in CPU mode](http://127.0.0.1:8765/?device=cpu). Choose a
+scene, scrub the timeline and export an editable JSON or GLB.
+See the [editor guide](docs/studio-editor.md) for what each export preserves.
+
+## Choose CPU or GPU
+
+Studio uses **CPU** by default. For optional WebGPU rendering, build Studio
+and install the local Node.js binding once:
+
+```sh
+make build/studio
+pnpm --dir examples/compute install --frozen-lockfile --ignore-scripts
+./prisma devices
+./prisma render examples/studio/dial.json --photo examples/studio/tabletop.json \
+  --device gpu --width 512 --spp 16 --out out/dial-gpu.png
+```
+
+Choose **GPU** to require hardware, or **Auto** to allow CPU fallback.
+In the editor, use the selector beside **Render Photoreal**. Check the
+actual device in the result. Auto uses a workload threshold, not a speed
+guarantee. [Supported settings](docs/compute.md#studio-photoreal-on-webgpu)
+· [Benchmark your machine](benchmarks/device/README.md)
 
 ## Render Espresso V2
 
@@ -113,7 +170,7 @@ and export the model. Use fresh filenames for each run.
 
 - **Fast** is the default renderer. Use it for framing and quick edits. Keep the worker
   running with [`prisma live` and JSONL](docs/studio.md#keep-a-worker-alive).
-- **[Photoreal](docs/photoreal.md)** is the optional CPU path tracer. Pass
+- **[Photoreal](docs/photoreal.md)** is the optional path tracer. Pass
   `--photo` for multi-bounce lighting, HDR reflections, soft shadows, material
   maps and depth of field. Save a PNG or a linear OpenEXR.
 - **GLB** carries geometry, basic PBR materials and mechanical motion,
@@ -213,7 +270,7 @@ OBJ files matched byte for byte. [Tests and troubleshooting](docs/testing.md)
   to run `make demo` or open the [interactive viewer](docs/viewer.md).
 - **[Experimental WebGPU](docs/compute.md)** supports Knot, Atelier and Studio.
   [Compare the browser output with CPU references](docs/compute.md#render-in-a-browser).
-  WebGPU does not run Photoreal.
+  Studio supports Fast and compatible Photoreal stills through the Node.js binding.
 
 ## Research scenes
 
@@ -227,5 +284,13 @@ with different lighting and materials. [Lab 01](benchmarks/lab01/README.md)
 explores glass, shadows, fibers, particles and [water impact](benchmarks/lab01/README.md#water-impact).
 
 [Propose a scene or reproduce a benchmark](docs/challenges.md).
+
+## License
+
+Prisma is free to use, modify and sell, including in commercial products,
+under the [Apache License 2.0](LICENSE). Keep the license and
+[notice](NOTICE) when you redistribute it. A few bundled test assets have
+[their own terms](THIRD_PARTY.md). Unless you state otherwise, contributions
+you submit are licensed under Apache 2.0 as well.
 
 [Changelog](CHANGELOG.md)

@@ -12,7 +12,7 @@ round-trip glTF 2.0 GLB export without modifying any frozen Wave 0 contracts.
     and `sparse` accessors.
   - Triangulates `TRIANGLES`, `TRIANGLE_STRIP`, and `TRIANGLE_FAN`.
   - Extracts `POSITION`, `NORMAL` (auto-generates smooth or flat normals if missing),
-    `TEXCOORD_0`, `TANGENT` (`vec4` with handedness), `JOINTS_0`/`WEIGHTS_0`, morph `targets`,
+    `TEXCOORD_n` sets, `TANGENT` (`vec4` with handedness), `JOINTS_0`/`WEIGHTS_0`, morph `targets`,
     node hierarchies (with cycle detection), `perspective`/`orthographic` cameras, `skins`
     (`inverseBindMatrices`, `joints`), and `animations` (`STEP`, `LINEAR`, `CUBICSPLINE`).
   - Decodes embedded/external PNG (stdlib `zlib` + filters 0..4, bit depths 8/16) and PPM
@@ -41,6 +41,23 @@ round-trip glTF 2.0 GLB export without modifying any frozen Wave 0 contracts.
     `LightBatch`).
   - Validates frame magic/version/CRC-32, bounds, string/element limits, finite matrices,
     and `Scene::validate()`.
+
+## GLB round trips
+
+Use `studio/gltf_export_ir.py` to convert an existing glTF scene. For an editable
+Studio model and separate Photoreal settings, see [portable Studio assets](portable-assets.md).
+
+- Each texture slot keeps its UV set and any `KHR_texture_transform` coordinate override.
+  Splitting vertices for flat normals also splits the UV streams. The occlusion slot
+  retains its linear map and strength, including zero.
+- Point, spot and directional lights in the active scene keep their shared definitions
+  and local transform chains. For an animated light or ancestor, the importer warns
+  and exports the static pose. Check `warnings` in the command's JSON output.
+- Unknown required extensions stop conversion. Unknown optional extensions produce
+  a warning. Required declarations survive for extensions emitted by the exporter.
+  Material extensions cover the fields mapped by the importer.
+- PRMW v1 still transmits the first UV set. The additional UV channels, occlusion
+  binding and glTF light hierarchy are specific to GLB interchange.
 
 ## CLI Usage
 

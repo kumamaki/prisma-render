@@ -14,7 +14,10 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
+
+from check_scenes import glowing, quad
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = ROOT / "editor" / "server.py"
@@ -34,6 +37,10 @@ def alive(pid):
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
+    if sys.platform == "darwin":
+        state = subprocess.run(["ps", "-p", str(pid), "-o", "state="],
+                               capture_output=True, text=True).stdout.strip()
+        return bool(state) and not state.startswith("Z")
     try:
         return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
     except OSError:
@@ -63,11 +70,34 @@ class Client:
             except ValueError:
                 return err.code, {"error": raw[:200].decode("utf-8", "replace")}
 
+    def upload(self, name, body):
+        req = urllib.request.Request(self.base + "/api/scene/upload?name=" + name, data=body, method="POST")
+        req.add_header("Content-Type", "application/octet-stream")
+        try:
+            with urllib.request.urlopen(req, timeout=120) as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as err:
+            return err.code, json.loads(err.read() or b"{}")
+
     def get(self, path, **kw):
         return self.call("GET", path, **kw)
 
     def post(self, path, body=None, **kw):
         return self.call("POST", path, body if body is not None else {}, **kw)
+
+
+def pixels(data):
+    """(x, y) -> RGB of the unfiltered PNG the server writes."""
+    width = int.from_bytes(data[16:20], "big")
+    at, packed = 8, b""
+    while at < len(data):
+        size = int.from_bytes(data[at : at + 4], "big")
+        if data[at + 4 : at + 8] == b"IDAT":
+            packed += data[at + 8 : at + 8 + size]
+        at += 12 + size
+    raw = zlib.decompress(packed)
+    assert all(raw[y * (3 * width + 1)] == 0 for y in range(width)), "filtered PNG"
+    return lambda x, y: tuple(raw[y * (3 * width + 1) + 1 + 3 * x :][:3])
 
 
 def start():
@@ -227,14 +257,28 @@ def main():
         png = base64.b64decode(ph["png_base64"]) if code == 200 else b""
         _, after = api.get("/api/state")
         check(code == 200 and png[:4] == b"\x89PNG", "Photoreal returns a valid PNG",
-              f"{len(png)} bytes, {ph.get('render_ms')} ms")
+              f"{len(png)} bytes, {ph.get('render_ms')} ms, {ph.get('error', 'no error')}")
         check(ph["worker_pid"] == pid and ph["scene_rebuilt"] is False
               and after["bvh"]["counts"] == before["bvh"]["counts"], "Photoreal reuses the live worker scene",
               f"bvh {ph.get('bvh')}")
+        check(ph["device"] == ph["requested_device"] == "cpu", "Photoreal defaults to CPU")
+        code, auto = api.post("/api/render/photoreal", dict(width=128, spp=2, camera=cam, device="auto"))
+        check(code == 200 and auto["device"] == "cpu" and auto["device_fallback"]
+              and auto["png_base64"] == ph["png_base64"], "Auto preserves the camera and CPU pixels")
+        code, bad = api.post("/api/render/photoreal", dict(device="invalid"))
+        check(code == 400 and "device" in bad["error"], "reject unknown render device")
         code, pv = api.post("/api/render/preview", {"width": 96, "spp": 2, "camera": cam})
         check(code == 200 and base64.b64decode(pv["png_base64"])[:4] == b"\x89PNG" and pv["worker_pid"] == pid,
               "Fast preview frame from the live worker", f"{pv.get('render_ms')} ms")
         check(after["bvh"]["counts"]["build"] == builds0, "no full rebuild since load", str(after["bvh"]["counts"]))
+        code, saved = api.post("/api/export", {"format": "json", "camera": cam, "version": after["version"]})
+        check(code == 200 and "aspect" not in saved["camera"] and saved["camera"]["eye"] == cam["eye"]
+              and any(k["time"] == 2 for k in saved["parts"]["pointer"]["motion"]),
+              "scene export includes the viewport camera and keyed edits")
+        code, _ = api.post("/api/export", {"format": "glb", "path": "ignored.glb"})
+        check(code == 400, "downloads never accept output paths")
+        code, _ = api.post("/api/export", {"format": "json", "version": -1})
+        check(code == 409, "stale export refuses to capture a different pose")
 
         # 11. glTF import into the same worker.
         code, gl = api.post("/api/scene/load", {"path": "tests/fixtures/gltf/Box.glb"})
@@ -247,6 +291,38 @@ def main():
               "imported mesh edit refits", ge.get("bvh"))
         code, gp = api.post("/api/pick", {"u": 0.5, "v": 0.5, "camera": dict(sg["camera"], aspect=1.0)})
         check(code == 200 and gp["worker_pid"] == pid, "pick on the imported scene")
+        code, _ = api.post("/api/export", {"format": "json"})
+        check(code == 409, "no partial studio recipe for imported meshes")
+
+        # A scene far past the old 5 m volume, with a picture on it and a flaw.
+        sign = quad(**glowing(), nodes=[{"mesh": 0, "name": "board", "scale": [30, 30, 30]}, {"mesh": 7}])
+        sign["scenes"] = [{"nodes": [0, 1]}]
+        code, up = api.upload("sign.gltf", json.dumps(sign).encode())
+        _, big = api.get("/api/state")
+        check(code == 200 and big["stats"]["bounds_mm"][3] == 30000, "streams a 60 m model at its real size",
+              str(big["stats"]["bounds_mm"]))
+        check(len(big["scene"]["import"]["notes"]) == 1, "names what it left out", big["scene"]["import"]["notes"][0])
+        front = {"eye": [0, 0, 120000], "target": [0, 0, 0], "fov": 28, "aspect": 1}
+        code, hit = api.post("/api/pick", {"u": 0.25, "v": 0.25, "camera": front, "instance_id": 1})
+        check(hit.get("part") == "board" and hit["mrt_agrees"] and abs(hit["point_mm"][2]) < 1,
+              "picks with the worker's own ray", hit.get("method"))
+        code, ph = api.post("/api/render/photoreal", {"width": 64, "spp": 4, "camera": front})
+        rgb = pixels(base64.b64decode(ph["png_base64"])) if code == 200 else None
+        check(code == 200 and all(rgb(x, y)[k] == max(rgb(x, y)) > min(rgb(x, y)) + 40
+                                  for x, y, k in ((16, 16, 0), (48, 16, 1), (16, 48, 2))),
+              "Photoreal shows the texture", ph.get("settings"))
+        code, bad = api.post("/api/render/photoreal", dict(width=64, spp=4, camera=front, device="gpu"))
+        check(code == 400 and "imported models" in bad["error"], "no silent CPU for forced GPU")
+        api.post("/api/edit", {"target": "part", "name": "board", "transform": {"pos": [500, 0, 0]}})
+        _, moved = api.get("/api/state")
+        api.post("/api/undo")
+        _, back = api.get("/api/state")
+        check(moved["stats"]["bounds_mm"][3] == 30500 and back["stats"] == big["stats"], "moves and restores the model")
+        code, bad = api.upload("broken.glb", b"glTF nothing here")
+        _, kept = api.get("/api/state")
+        check(code == 400 and kept["stats"] == back["stats"], "an unreadable upload keeps the open scene", bad.get("error"))
+        code, _ = api.post("/api/render/preview", {"width": 64})
+        check(code == 200, "the kept scene still renders")
 
         # 12. Path rejection and the espresso scene.
         for bad_path in ("../README.md", "examples/../../etc/passwd", "/etc/passwd"):
@@ -258,6 +334,34 @@ def main():
         check(code == 200 and esp["worker_pid"] == pid, "loads benchmarks/espresso/espresso.json")
         code, et = api.post("/api/time", {"time": 2.5})
         check(code == 200 and et["bvh"] in ("refit", "reuse"), "animated espresso time refits", et.get("bvh"))
+
+        # 13. Native studies share a worker. Scrubbing must not keep every
+        # historic simulation mesh or serve stale bytes after seeking back.
+        code, _ = api.post("/api/scene/load", {"path": "study:../dial"})
+        check(code == 400, "study names use the built-in allowlist")
+        studies = {s["id"] for s in st["scenes"] if s["kind"] == "study"}
+        check(len(studies) == 8, "eight built-in native studies")
+        for name in sorted(studies):
+            code, info = api.post("/api/scene/load", {"path": name})
+            check(code == 200 and info["worker_pid"] == pid, "loads " + name)
+            if name not in ("study:dress", "study:splash"):
+                continue
+            part = "pour" if name == "study:splash" else "alma_skirt"
+            poses = []
+            for t in (0, 0.08, 0.16, 0.08):
+                api.post("/api/time", {"time": t})
+                _, current = api.get("/api/state")
+                assert current["time"] == t and current["parts"][part]["animated"]
+                assert current["stats"]["cached_meshes"] == 0
+                key = next(o["shape"] for o in current["objects"] if o["part"] == part)
+                _, packet = api.get("/api/mesh?keys=" + key)
+                poses.append(packet["meshes"][key]["positions"])
+            check(poses[1] == poses[3] and poses[0] != poses[1] != poses[2],
+                  name + " mesh replay and eviction")
+            code, payload = api.post("/api/export", {"format": "glb"})
+            check(code == 200 and payload[:4] == b"glTF", name + " live model download")
+            code, photo = api.post("/api/render/photoreal", {"width": 64, "spp": 2})
+            check(code == 200 and photo["settings"] == name, name + " native study lights")
     finally:
         rc, out = stop(proc, signal.SIGTERM)
     # bridge.close() waits for the worker before the server prints STOPPED.

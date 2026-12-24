@@ -7,6 +7,15 @@ core test does not confirm that a browser can load the viewer.
 
 [Lab 01: optics, particles and simulation checks](../benchmarks/lab01/README.md)
 
+## Native creation and references
+
+Run `make check-create` after changing Studio authoring or dynamics. It covers
+geometry, input errors, time reversal, native meshes, GLB morph playback,
+MCP calls and first-hit comparisons. See [the evaluation protocol](../benchmarks/create/README.md)
+for CPU timings and held-out views. After the optional WebGPU setup, run
+`python3 tests/check_create_gpu.py` for the two texture kernels. This is not a
+replacement for `tests/check_photo_gpu.py` or a hardware speed measurement.
+
 ## Performance and optional compute
 
 Run the [matched CPU benchmark](../benchmarks/speed/README.md) against the pinned baseline.

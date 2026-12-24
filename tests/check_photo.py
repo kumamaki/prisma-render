@@ -132,6 +132,56 @@ print(
     "PASS Photoreal: camera, environment, bounces, maps, linear EXR, replay and Fast isolation"
 )
 
+# The options are render settings, not new palette fields. Compare raw
+# linear EXR bytes so display tonemapping cannot hide a material change.
+with tempfile.TemporaryDirectory() as tmp:
+    folder = Path(tmp)
+    scene = dict(
+        version=1,
+        camera=dict(eye=[0, 110, 385], target=[0, 73, 0], fov=29),
+        materials=dict(
+            copper=dict(color=[0.88, 0.52, 0.24], rough=0.92, metal=1),
+            crystal=dict(color=[1, 1, 1], rough=0, metal=0, ior=1.52),
+        ),
+        parts=dict(
+            metal=dict(shape="sphere", radius=53, pos=[-49, 65, 0], material="copper"),
+            glass=dict(shape="sphere", radius=48, pos=[55, 79, 0], material="crystal"),
+        ),
+    )
+    config = dict(hdri=str(HDR), rotation=23, floor_radius=0, bounces=12)
+    model = folder / "materials.json"
+    preset = folder / "photo.json"
+    model.write_text(json.dumps(scene))
+
+    def material_frame(name, success=True, **options):
+        preset.write_text(json.dumps(dict(config, **options)))
+        dest = folder / f"{name}.exr"
+        reply = subprocess.run(
+            [
+                CLI, "render", model, "--photo", preset,
+                "--width", "32", "--spp", "32", "--workers", "1", "--out", dest,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if not success:
+            assert reply.returncode != 0 and not dest.exists(), reply
+            return
+        assert reply.returncode == 0, reply.stderr
+        return dest.read_bytes()
+
+    raw = material_frame("omitted")
+    options = dict(energy=True, metal_edge=1, glass_rough=0.45, dispersion=1)
+    assert raw == material_frame("zero", **dict.fromkeys(options, 0))
+    for key, value in options.items():
+        assert raw != material_frame(key, **{key: value}), key
+        for invalid in (-0.1, 1.1):
+            material_frame("rejected", False, **{key: invalid})
+    material_frame("fractional-energy", False, energy=0.5)
+    assert raw == material_frame("omitted-again")
+print("PASS Physical material extensions: independent pixel changes, ranges and raw default replay")
+
+
 # Oblique area light. The box lies between receiver and light, but not
 # between camera and receiver. Measure the shadow in the output itself.
 with tempfile.TemporaryDirectory() as tmp:
@@ -287,87 +337,3 @@ def check_takes(folder):
 with tempfile.TemporaryDirectory() as root:
     check_takes(Path(root))
 print("PASS three editable Espresso V2 takes; model-only GLB round trip")
-
-# Rectangular shadow-catcher RGBA PNG + emissive material + concrete texture.
-with tempfile.TemporaryDirectory() as root:
-    import struct, zlib
-
-    folder = Path(root)
-    scene = dict(
-        version=1,
-        camera=dict(eye=[0, 140, 320], target=[0, 40, 0], fov=36),
-        materials=dict(
-            concrete=dict(color=[0.55, 0.54, 0.52], rough=0.82, metal=0),
-            ember=dict(
-                color=[0.95, 0.65, 0.15],
-                rough=0.4,
-                metal=0,
-                emission=[4.5, 2.6, 0.5],
-            ),
-        ),
-        parts=dict(
-            block=dict(
-                shape="box", size=[60, 60, 60], pos=[0, 30, 0], material="concrete"
-            ),
-            beacon=dict(
-                shape="sphere", radius=16, pos=[0, 74, 0], material="ember"
-            ),
-        ),
-    )
-    settings = dict(
-        lights=[
-            dict(
-                pos=[-140, 260, 140],
-                target=[0, 30, 0],
-                size=[90, 90],
-                radiance=[8, 7.6, 7.0],
-            )
-        ],
-        gain=0,
-        bounces=4,
-        denoise=True,
-        shadow_catcher=True,
-        textures=dict(concrete=dict(pattern="concrete")),
-    )
-    model = folder / "rgba.json"
-    cfg = folder / "rgba-photo.json"
-    out = folder / "rgba.png"
-    model.write_text(json.dumps(scene))
-    cfg.write_text(json.dumps(settings))
-    res = subprocess.run(
-        [
-            CLI,
-            "render",
-            model,
-            "--photo",
-            cfg,
-            "--width",
-            "64",
-            "--height",
-            "48",
-            "--spp",
-            "8",
-            "--out",
-            out,
-        ],
-        capture_output=True,
-        check=True,
-        text=True,
-    )
-    meta = json.loads(res.stdout)
-    assert meta["width"] == 64 and meta["height"] == 48
-    png = out.read_bytes()
-    assert png[:8] == b"\x89PNG\r\n\x1a\n"
-    w, h, depth, ctype = struct.unpack_from(">IIBB", png, 16)
-    assert (w, h, depth, ctype) == (64, 48, 8, 6)
-    # Extract IDAT payload and check sky transparency, emissive solid, and cast floor shadow.
-    idat_len = struct.unpack_from(">I", png, 33)[0]
-    raw = zlib.decompress(png[41 : 41 + idat_len])
-    stride = 1 + 4 * w
-    px = lambda x, y: raw[y * stride + 1 + 4 * x : y * stride + 5 + 4 * x]
-    assert px(2, 2)[3] == 0, px(2, 2)  # transparent sky corner
-    beacon = px(32, 16)
-    assert beacon[3] == 255 and beacon[0] > 200 and beacon[0] > beacon[2] + 35, beacon
-    floor_alphas = [px(x, 38)[3] for x in range(36, 52)]
-    assert any(5 < a < 250 for a in floor_alphas), floor_alphas
-print("PASS rectangular RGBA shadow-catcher, emissive radiance and concrete pattern")

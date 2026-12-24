@@ -1,77 +1,48 @@
 #pragma once
 #include "scene.hpp"
 #include <prisma/photoreal.hpp>
+#include <filesystem>
 
 namespace workbench {
-inline std::string assetPath(Reader &reader) {
-  auto s = reader.read<std::string>();
-  if (s == "-")
-    return {};
-  if (s.size() % 2 || s.size() > 16384)
-    throw std::invalid_argument("invalid path");
-  auto digit = [](char c) -> int {
-    if (c >= '0' && c <= '9')
-      return c - '0';
-    if (c >= 'a' && c <= 'f')
-      return c - 'a' + 10;
-    throw std::invalid_argument("invalid path encoding");
-  };
-  std::string path;
-  for (size_t i = 0; i < s.size(); i += 2) {
-    char c = char(digit(s[i]) * 16 + digit(s[i + 1]));
-    if (!c)
-      throw std::invalid_argument("invalid path");
-    path.push_back(c);
-  }
-  return path;
-}
+inline std::string assetPath(Reader &reader) { return decodePath(reader.read<std::string>()); }
 
 struct Map {
   int w = 0, h = 0;
-  std::vector<V> texels;
-  Map(const std::string &path, bool color, size_t &budget) {
-    std::ifstream file(path, std::ios::binary);
-    std::string magic;
-    int limit = 0;
-    if (!(file >> magic >> w >> h >> limit) || magic != "P6" || w < 1 || h < 1 || w > 4096 ||
-        h > 4096 || limit != 255 || file.get() != '\n' || size_t(w * h) > budget)
-      throw std::runtime_error("expected P6 RGB8 texture within budget");
-    budget -= w * h;
-    texels.reserve(w * h);
-    auto channel = [&]() {
-      int byte = file.get();
-      if (byte < 0)
-        throw std::runtime_error("short texture");
-      float x = byte / 255.f;
-      return !color ? x : x <= .04045f ? x / 12.92f : powf((x + .055f) / 1.055f, 2.4f);
-    };
-    for (int i = 0; i < w * h; ++i)
-      texels.push_back({channel(), channel(), channel()});
+  bool color = false;
+  Image image;
+  Map(const std::string &path, bool color)
+      : color(color), image(path, 0, std::filesystem::file_size(path)) {
+    w = image.w;
+    h = image.h;
+  }
+  V texel(int i) const {
+    const auto *p = &image.texels[size_t(i) * 4];
+    return color ? V{Image::linear(p[0]), Image::linear(p[1]), Image::linear(p[2])}
+                 : V{p[0] / 255.f, p[1] / 255.f, p[2] / 255.f};
   }
   V sample(float u, float v) const {
     float x = fract(u) * w - .5f, y = fract(v) * h - .5f;
     int i = (int(floorf(x)) + w) % w, j = (int(floorf(y)) + h) % h;
-    auto row = [&](int r) { return mix(texels[r * w + i], texels[r * w + (i + 1) % w], fract(x)); };
+    auto row = [&](int r) { return mix(texel(r * w + i), texel(r * w + (i + 1) % w), fract(x)); };
     return mix(row(j), row((j + 1) % h), fract(y));
   }
 };
 struct Maps {
-  size_t budget = 16 * 1024 * 1024;
   std::map<std::pair<std::string, bool>, Map> cache;
   const Map *load(Reader &r, bool color = false) {
     auto path = assetPath(r);
     return path.empty() ? nullptr
-                        : &cache.try_emplace({path, color}, path, color, budget).first->second;
+                        : &cache.try_emplace({path, color}, path, color).first->second;
   }
 };
 
 struct Texture {
-  enum Pattern { Plain, Wood, Brushed, Glaze, Foam, Liquid, Concrete };
+  enum Pattern { Plain, Wood, Brushed, Glaze, Foam, Liquid, Weave, Peel };
   int pattern;
   V u, v, axis;
   float scale, amount;
   const Map *color, *roughness, *normal, *height;
-  Texture(Reader &r, Maps &maps) : pattern(r.count(Concrete)) {
+  Texture(Reader &r, Maps &maps) : pattern(r.count(Peel)) {
     int plane = r.count(2);
     u = plane == 2 ? V(0, 1, 0) : V(1, 0, 0);
     v = plane == 0 ? V(0, 1, 0) : V(0, 0, 1);
@@ -106,16 +77,22 @@ struct Texture {
     }
     V bump;
     if (pattern == Wood) {
-      float warp = noise(p * V(.085f, .014f, .085f));
-      float ring = length(V(p.x + 6, 0, p.z + 2)) + .95f * warp + .3f * noise(p * .17f);
-      float stripe = .5f + .5f * cosf(5.7f * ring);
-      auto pore = field(p * V(6, .36f, 6));
-      float grain = noise(p * V(1.5f, .037f, 1.5f));
-      m.color *= std::clamp(1 + .52f * grain + .34f * warp - .38f * sq(stripe) -
-                                .56f * ease(.25f, .74f, pore.value),
-                            .18f, 1.8f);
-      m.rough += .06f * grain + .06f * pore.value;
-      bump = pore.grad * V(.023f, .002f, .023f);
+      // A board sawn beside the pith: growth rings a few millimetres apart, each
+      // darkening towards its edge, with long fibres and fine open pores along Y.
+      V q = p * (50 / scale);
+      float drift = noise(q * V(.03f, .006f, .03f));
+      float ring = (length(V(q.x + 74, 0, q.z + 41)) + .035f * q.y + 4.2f * drift +
+                    .5f * noise(q * V(.16f, .016f, .16f))) / 3.1f;
+      float age = ring - floorf(ring), year = noise(V(floorf(ring) * .73f, 5, 9));
+      float late = ease(.12f, .90f, age) * (1 - ease(.93f, 1, age));
+      float fibre = noise(q * V(1.3f, .022f, 1.3f)) + .5f * noise(q * V(4.1f, .07f, 4.1f));
+      auto pore = field(q * V(3.6f, .11f, 3.6f));
+      float open = ease(.30f, .72f, pore.value);
+      m.color *= std::clamp(1.06f + .16f * drift + .15f * fibre - (.30f + .16f * year) * late -
+                                .34f * open,
+                            .2f, 1.6f);
+      m.rough += .05f * open - .03f * late;
+      bump = pore.grad * V(.018f, .001f, .018f);
     } else if (pattern == Brushed) {
       float grain = noise(p * V(.03f, 9, 9));
       float dull = noise(p * .26f);
@@ -140,16 +117,20 @@ struct Texture {
       auto f = field(p * V(2.9f, .38f, 2.9f));
       bump = f.grad * .042f;
       m.color *= 1 + .53f * f.value;
-    } else if (pattern == Concrete) {
-      // Cast architectural concrete: broad trowel mottle, fine mineral aggregate,
-      // and sparse formwork micro-pinholes.
-      float broad = noise(p * .18f) * .6f + noise(p * .52f) * .4f;
-      auto aggregate = field(p * 3.8f);
-      auto fine = field(p * 11.5f);
-      float pore = smooth(.58f, .86f, noise(p * 2.7f + V(9.1f, -3.4f, 5.7f)));
-      m.color *= std::clamp(1.f + .095f * broad + .042f * aggregate.value - .14f * pore, .68f, 1.18f);
-      m.rough += .06f + .05f * aggregate.value + .07f * pore;
-      bump = aggregate.grad * .014f + fine.grad * .009f;
+    } else if (pattern == Weave) {
+      float x = tau * dot(u, p) / scale, y = tau * dot(v, p) / scale;
+      float warp = cosf(x), weft = cosf(y);
+      float over = .5f + .5f * warp * weft;
+      float thread = mix(cosf(2 * x), cosf(2 * y), over);
+      m.color *= .85f + .13f * thread + .055f * noise(p * 3);
+      m.rough += .06f * thread;
+      bump = u * (.19f * (1 - over) * sinf(2 * x)) + v * (.19f * over * sinf(2 * y));
+    } else if (pattern == Peel) {
+      auto pores = field(p * 3.1f);
+      float mottling = noise(p * .54f);
+      m.color *= 1 + .23f * mottling + .085f * pores.value;
+      m.rough += .095f * pores.value;
+      bump = pores.grad * .042f;
     }
     m.color = vmin(m.color, 1);
     m.rough = sat(m.rough);
@@ -166,6 +147,6 @@ inline Ink floorInk(V p, V color, float rough, bool marble, V &n) {
              .03f * noise(q * 28);
     n = unit(n + field(q * 57).grad * .004f);
   }
-  return {vmin(color, 1), 0, rough, 1, 0, 0, 0, {}};
+  return {vmin(color, 1), 0, rough, 1, 0, 0, 0};
 }
 } // namespace workbench

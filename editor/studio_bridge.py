@@ -6,8 +6,8 @@ the same worker process; undo and redo replay earlier document snapshots whose
 untouched parts keep their identity, so the worker answers with reuse or refit
 instead of rebuilding the scene.
 
-Imported glTF/GLB/OBJ scenes are loaded through studio/gltf_import.py and
-studio/obj_import.py and streamed to the same worker as `indexed` shapes.
+glTF, GLB and OBJ files are loaded through studio/imported.py, as in the CLI:
+the same worker reads vertices and images straight from the file.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import signal
 import struct
 import subprocess
@@ -32,10 +33,12 @@ STUDIO = ROOT / "studio"
 if str(STUDIO) not in sys.path:
     sys.path.insert(0, str(STUDIO))
 
+import author  # noqa: E402
 import cli  # noqa: E402  (studio/cli.py, imported read-only)
 import export  # noqa: E402
+import imported  # noqa: E402
 import photo  # noqa: E402
-from model import PRESETS, Model, read, rotate, rotation, tokens  # noqa: E402
+from model import FAR, PRESETS, Model, aim, fields, read, rotate, rotation, tokens  # noqa: E402
 
 DURATION = 4.0
 SCENE_EXTENSIONS = (".json", ".glb", ".gltf", ".obj")
@@ -100,7 +103,7 @@ def require(condition, message, status=400):
         raise EditorError(message, status)
 
 
-def finite_vector(value, n=3, low=-5000.0, high=5000.0, label="vector"):
+def finite_vector(value, n=3, low=-FAR, high=FAR, label="vector"):
     require(isinstance(value, list) and len(value) == n, f"{label}: expected {n} numbers")
     out = []
     for x in value:
@@ -277,132 +280,59 @@ def decompose(m):
     return list(m[12:15]), mat3_to_quat(rot), scale
 
 
-class ImportedMesh:
-    """Indexed triangle soup in millimetres, ready for the worker."""
-
-    def __init__(self, positions_mm, faces):
-        self.positions = positions_mm
-        self.faces = faces
-        coords = " ".join(f"{c:.6g}" for p in positions_mm for c in p)
-        idx = " ".join(str(i) for f in faces for i in f)
-        self.shape = f"indexed 0 {len(positions_mm)} {len(faces)} {coords} {idx}"
-
-
 def load_imported(path):
-    suffix = path.suffix.lower()
-    if suffix == ".obj":
-        from obj_import import load_obj
-
-        ir = load_obj(path)
-    else:
-        from gltf_import import load_gltf
-
-        ir = load_gltf(path)
-    require(ir.instances, "imported file has no mesh instances")
-    # glTF and OBJ are in metres; Studio is in millimetres with a +-5000 mm
-    # working volume. Large assets are scaled down uniformly to fit and the
-    # factor is reported so nothing is silently resized.
-    lo0, hi0 = ir.world_bounds()
-    radius_m = max(1e-6, math.sqrt(sum((b - a) ** 2 for a, b in zip(lo0, hi0))) / 2)
-    unit = 1000.0 if radius_m * 1000.0 <= 900.0 else 900.0 / radius_m
-    meshes = {}
-    for g in ir.geometries:
-        faces = []
-        pos = [tuple(c * unit for c in p) for p in g.positions]
-        for i in range(0, len(g.indices) - 2, 3):
-            a, b, c = g.indices[i], g.indices[i + 1], g.indices[i + 2]
-            pa, pb, pc = pos[a], pos[b], pos[c]
-            e1 = [pb[k] - pa[k] for k in range(3)]
-            e2 = [pc[k] - pa[k] for k in range(3)]
-            cr = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]
-            if math.sqrt(sum(x * x for x in cr)) > 1e-9:
-                faces.append((a, b, c))
-        require(faces, f"geometry {g.id} has no usable triangles")
-        require(len(pos) <= 98304 and len(faces) <= 32768, f"geometry {g.id} exceeds the Studio worker limit (98304 vertices, 32768 triangles)")
-        meshes[g.id] = ImportedMesh(pos, faces)
-    used = set()
-    materials = {}
-    openpbr = {}
-    slot_names = {}
-    for m in ir.materials:
-        key = _studio_name(m.name, used, f"mat{m.id}")
-        slot_names[m.id] = key
-        glass = m.transmission_weight >= 0.5
-        studio = dict(
-            color=[r5(min(1, max(0, c))) for c in m.base_color],
-            metal=0 if glass else r5(min(1, max(0, m.metalness))),
-            rough=0 if glass else r5(min(1, max(0, m.specular_roughness))),
-        )
-        if glass:
-            studio["ior"] = r5(min(2.5, max(1.001, m.specular_ior)))
-        else:
-            if m.coat_weight:
-                studio["coat"] = r5(min(1, max(0, m.coat_weight)))
-            if m.specular_anisotropy:
-                studio["anisotropy"] = r5(min(1, max(0, m.specular_anisotropy)))
-        materials[key] = studio
+    """(document, asset, sidecar) of a model file, read by the CLI's importer."""
+    asset = imported.load(path)
+    materials, openpbr, parts = {}, {}, {}
+    for key, look in asset.looks.items():
+        *color, metal, rough, ior, _, coat, anisotropy = look.row()
+        materials[key] = dict(color=[r5(c) for c in color], metal=r5(metal), rough=r5(rough))
+        for name, value, plain in (("ior", ior, 1), ("coat", coat, 0), ("anisotropy", anisotropy, 0)):
+            if value != plain:
+                materials[key][name] = r5(value)
         openpbr[key] = dict(
-            coat_roughness=r5(m.coat_roughness),
-            sheen_weight=r5(m.sheen_weight),
-            thin_film_weight=r5(m.thin_film_weight),
-            thin_film_thickness_nm=r5(m.thin_film_thickness_nm),
-            subsurface_weight=r5(m.subsurface_weight),
-            emission_luminance=r5(m.emission_luminance * (1 if max(m.emission_color) > 0 else 0)),
-            specular_ior=r5(m.specular_ior),
-            transmission_weight=r5(m.transmission_weight),
+            emission_luminance=r5(max(look.emission)),
+            specular_ior=r5(ior if ior > 1 else 1.5),
+            transmission_weight=1.0 if ior > 1 else 0.0,
         )
-    if not materials:
-        materials["default"] = dict(color=[0.8, 0.8, 0.8], metal=0, rough=0.5)
-    fallback = next(iter(materials))
-    parts = {}
-    used_parts = set()
-    lo, hi = [math.inf] * 3, [-math.inf] * 3
-    for inst in ir.instances:
-        key = _studio_name(inst.name, used_parts, f"mesh{inst.id}")
-        t, q, s = decompose(inst.transform)
-        t = [c * unit for c in t]
-        parts[key] = dict(
-            mesh=inst.geometry_id,
-            material=slot_names.get(inst.material_id, fallback),
-            pos=[r5(c) for c in t],
+    asset.drawn = {}  # part -> what the file says, for parts nobody has moved
+    for key, shape, look, pos, axes in asset.instances:
+        _, q, scale = decompose([*axes[:3], 0, *axes[3:6], 0, *axes[6:9], 0, *pos, 1])
+        part = dict(
+            mesh=shape,
+            material=look,
+            pos=[r5(c) for c in pos],
             rot=[r5(c) for c in quat_to_euler_xyz(q)],
-            scale=[r5(c) for c in s],
+            scale=[r5(c) for c in scale],
         )
-        mesh = meshes[inst.geometry_id]
-        for p in mesh.positions:
-            w = [t[k] + c for k, c in enumerate(qrotate(q, [p[i] * s[i] for i in range(3)]))]
-            for k in range(3):
-                lo[k] = min(lo[k], w[k])
-                hi[k] = max(hi[k], w[k])
-    center = [(a + b) / 2 for a, b in zip(lo, hi)]
-    radius = max(1.0, math.sqrt(sum((b - a) ** 2 for a, b in zip(lo, hi))) / 2)
-    dist = radius / math.sin(math.radians(30) / 2) * 1.05
-    direction = [0.55, 0.42, 0.72]
-    dn = math.sqrt(sum(c * c for c in direction))
-    eye = [r5(center[i] + direction[i] / dn * dist) for i in range(3)]
+        parts[key] = part
+        asset.drawn[key] = part, pos, axes
+    view = asset.view()
     data = dict(
         version=1,
-        camera=dict(eye=eye, target=[r5(c) for c in center], fov=30),
+        camera=dict(
+            eye=[r5(c) for c in view["eye"]], target=[r5(c) for c in view["target"]], fov=r5(view["fov"])
+        ),
         materials=materials,
         parts=parts,
     )
-    openpbr["__import__"] = dict(mm_per_unit=r5(unit), source_radius_m=r5(radius_m))
-    for key, value in data["camera"].items():
-        if key != "fov":
-            finite_vector(value, 3, label="camera " + key)
-    return data, meshes, openpbr
+    size = math.dist(asset.lo, asset.hi) / 2
+    openpbr["__import__"] = dict(mm_per_unit=1000.0, source_radius_m=r5(size))
+    return data, asset, openpbr
 
 
 class ImportModel:
-    """Duck-typed counterpart of model.Model for imported meshes.
+    """Duck-typed counterpart of model.Model for a model file.
 
-    Rows keep the same caching trick as Model: unchanged parts reuse their
-    row text, so the worker sees identical shapes and answers reuse/refit.
+    Vertices, texture coordinates and images stay in the file: the worker reads
+    them from there. A part that was not moved keeps the exact transform the
+    file gives it, including shear, which pos, rot and scale cannot express.
     """
 
-    def __init__(self, data, meshes, previous=None):
+    def __init__(self, data, asset):
         self.data = data
-        self.meshes = meshes
+        self.imported = asset
+        self.notes = asset.report()
         self.camera = [
             *finite_vector(data["camera"]["eye"], label="camera eye"),
             *finite_vector(data["camera"]["target"], label="camera target"),
@@ -426,45 +356,42 @@ class ImportModel:
                 vals[5] == 1 or (vals[5] >= 1.001 and vals[3] == vals[4] == vals[6] == vals[7] == vals[8] == 0),
                 f"{key}: glass needs zero metal, grain, roughness, coat and anisotropy",
             )
-        index = {k: i for i, k in enumerate(self.materials)}
         self.objects = []
         self.nodes = {}
         self.world = {}
-        self.rows = {}
-        self.groups = {}
+        self.placed = []
         self.time = 0
+        self.holes = 0
         for key, part in data["parts"].items():
-            require(part["material"] in index, f"{key}: missing material {part['material']}")
-            mesh = meshes[part["mesh"]]
+            require(part["material"] in self.materials, f"{key}: missing material {part['material']}")
             pos = finite_vector(part["pos"], label=key + " pos")
             rot = finite_vector(part["rot"], low=-3600, high=3600, label=key + " rot")
-            scale = finite_vector(part.get("scale", [1, 1, 1]), low=-1000, high=1000, label=key + " scale")
-            require(all(abs(s) >= 1e-4 for s in scale), f"{key}: zero scale")
+            scale = finite_vector(part.get("scale", [1, 1, 1]), label=key + " scale")
             q = rotation(rot)
-            node = _Node(key, None, pos, q, [], mesh.shape, part["material"])
+            node = _Node(key, None, pos, q, [], f"imported {part['mesh']}", part["material"])
             self.nodes[key] = node
             self.objects.append(node)
-            self.groups[key] = [node]
             self.world[key] = (pos, q)
-            prior = previous.rows.get(key) if previous is not None and hasattr(previous, "meshes") else None
-            signature = (part["mesh"], tuple(pos), tuple(rot), tuple(scale), part["material"])
-            if prior and prior[0] == signature:
-                self.rows[key] = prior
-            else:
-                axes = [[c * scale[i] for c in rotate(q, e)] for i, e in enumerate(([1, 0, 0], [0, 1, 0], [0, 0, 1]))]
-                row = tokens([index[part["material"]], *pos, *axes[0], *axes[1], *axes[2], mesh.shape]) + ";"
-                self.rows[key] = (signature, index[part["material"]], row)
-        require(self.objects, "no solids")
-        self.holes = 0
+            source, exact, axes = self.imported.drawn[key]
+            if part["pos"] == source["pos"]:
+                pos = exact
+            if part["rot"] != source["rot"] or part["scale"] != source["scale"]:
+                axes = [c * scale[i] for i, e in enumerate(([1, 0, 0], [0, 1, 0], [0, 0, 1])) for c in rotate(q, e)]
+            self.placed.append((key, part["mesh"], part["material"], pos, axes))
+
+    def names(self):
+        return {node.name: node.material for node in self.objects}
 
     def command(self):
+        slot = {key: i for i, key in enumerate(self.materials)}
         return " ".join(
             [
                 "update",
                 str(len(self.materials)),
                 *(tokens(m) for m in self.materials.values()),
                 str(len(self.objects)),
-                *(entry[2] for entry in self.rows.values()),
+                *self.imported.rows(0, slot, self.placed),
+                *self.imported.tail(slot),
             ]
         )
 
@@ -497,6 +424,7 @@ class StudioBridge:
         require(self.binary.is_file(), f"missing worker binary {self.binary}; run make build/studio", 500)
         self.lock = threading.RLock()
         self.uploads = Path(tempfile.mkdtemp(prefix="prisma-editor-"))
+        self.upload_folder = None
         self.proc = subprocess.Popen(
             [str(self.binary)],
             stdin=subprocess.PIPE,
@@ -513,7 +441,7 @@ class StudioBridge:
         self.scene_id = None
         self.data = None
         self.sidecar = {}
-        self.meshes = {}
+        self.asset = None
         self.undo_stack = []
         self.redo_stack = []
         self.time = 0.0
@@ -543,12 +471,7 @@ class StudioBridge:
                 except subprocess.TimeoutExpired:
                     self.proc.kill()
                     self.proc.wait(timeout=3)
-            for f in self.uploads.glob("*"):
-                f.unlink(missing_ok=True)
-            try:
-                self.uploads.rmdir()
-            except OSError:
-                pass
+            shutil.rmtree(self.uploads, ignore_errors=True)
 
     # ---------------------------------------------------------- scenes
     def scenes(self):
@@ -561,7 +484,12 @@ class StudioBridge:
             if file.suffix.lower() in (".glb", ".gltf", ".obj") and file.is_file():
                 rel = file.relative_to(ROOT).as_posix()
                 items.append(dict(id=rel, label=file.name, kind=file.suffix.lower()[1:]))
-        return [i for i in items if (ROOT / i["id"]).is_file()]
+        available = [i for i in items if (ROOT / i["id"]).is_file()]
+        available[2:2] = [
+            dict(id="study:" + name, label=name.capitalize(), kind="study")
+            for name in author.studies()
+        ]
+        return available
 
     def resolve_scene(self, raw):
         require(isinstance(raw, str) and raw, "expected scene path")
@@ -575,48 +503,99 @@ class StudioBridge:
         return path
 
     def load(self, raw):
+        if isinstance(raw, str) and raw.startswith("study:"):
+            require(raw[6:] in author.studies(), "unknown study")
+            return self._load_path(None, raw)
         path = self.resolve_scene(raw)
         return self._load_path(path, path.relative_to(ROOT).as_posix())
 
-    def upload(self, filename, b64):
+    def upload(self, filename, source):
+        """`source` is base64 text, or a function that writes the file."""
         require(isinstance(filename, str) and filename, "expected filename")
         name = Path(filename).name
         require(name == filename and not name.startswith("."), "invalid filename")
         suffix = Path(name).suffix.lower()
         require(suffix in (".glb", ".gltf", ".obj", ".json"), "choose .glb, .gltf, .obj or .json")
-        require(isinstance(b64, str) and len(b64) <= 48 << 20, "file too large (32 MiB max)")
+        # The open scene still reads its own file until the new one is accepted.
+        folder = Path(tempfile.mkdtemp(dir=self.uploads))
+        dest = folder / (_studio_name(Path(name).stem, set(), "upload") + suffix)
         try:
-            body = base64.b64decode(b64, validate=True)
-        except ValueError as exc:
-            raise EditorError("invalid base64 payload") from exc
-        safe = _studio_name(Path(name).stem, set(), "upload") + suffix
-        dest = self.uploads / safe
-        dest.write_bytes(body)
-        return self._load_path(dest, "upload:" + safe)
+            if callable(source):
+                with dest.open("wb") as out:
+                    source(out)
+            else:
+                require(isinstance(source, str), "expected data_base64")
+                try:
+                    dest.write_bytes(base64.b64decode(source, validate=True))
+                except ValueError as exc:
+                    raise EditorError("invalid base64 payload") from exc
+            with self.lock:
+                status = self._load_path(dest, "upload:" + dest.name)
+                previous, self.upload_folder = self.upload_folder, folder
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        if previous is not None:
+            shutil.rmtree(previous, ignore_errors=True)
+        return status
+
+    def _with_document(self, path, data):
+        """A document that imports a model: the model with its changes applied."""
+        try:
+            fields(data, "version import", "materials parts camera background light")
+            name = data["import"]
+            require(isinstance(name, str) and name and "\0" not in name, "invalid import path")
+            file = (path.parent / name).resolve()
+            home = ROOT if ROOT in path.parents else path.parent.resolve()
+            require(home in file.parents and file.is_file(), "missing file: " + name)
+            model, asset, sidecar = load_imported(file)
+            for key, change in data.get("materials", {}).items():
+                if key in model["materials"]:
+                    model["materials"][key] = {**PRESETS.get(change.get("preset"), {}), **change}
+                    model["materials"][key].pop("preset", None)
+            for key in ("camera", "background", "light"):
+                if key in data:
+                    model[key] = data[key]
+            if data.get("parts"):
+                asset.note("parts added next to an imported model are drawn by the CLI, not by the editor")
+        except (AttributeError, TypeError) as exc:
+            raise EditorError(f"invalid Studio scene: {exc}") from exc
+        return model, asset, sidecar
 
     def _load_path(self, path, scene_id):
         with self.lock:
-            if path.suffix.lower() == ".json":
+            if path is None:
+                data = author.study(scene_id[6:])
+                kind, asset, sidecar = "studio", None, {}
+            elif path.suffix.lower() == ".json":
                 try:
                     data = read(path)
                 except (ValueError, OSError) as exc:
                     raise EditorError(f"invalid Studio scene: {exc}") from exc
-                kind, meshes, sidecar = "studio", {}, {}
+                kind, asset, sidecar = "studio", None, {}
+                if isinstance(data, dict) and "import" in data:
+                    kind = "import"
+                    try:
+                        data, asset, sidecar = self._with_document(path, data)
+                    except EditorError:
+                        raise
+                    except (ValueError, OSError, KeyError, IndexError, struct.error) as exc:
+                        raise EditorError(f"import failed: {exc}") from exc
             else:
                 kind = "import"
                 try:
-                    data, meshes, sidecar = load_imported(path)
+                    data, asset, sidecar = load_imported(path)
                 except EditorError:
                     raise
                 except (ValueError, OSError, KeyError, IndexError, struct.error) as exc:
                     raise EditorError(f"import failed: {exc}") from exc
-            previous = (self.kind, self.data, self.meshes, getattr(self.session, "model", None), self.time)
-            self.kind, self.meshes = kind, meshes
+            previous = (self.kind, self.data, self.asset, getattr(self.session, "model", None), self.time)
+            self.kind, self.asset = kind, asset
             self.session.model = None
             try:
                 status = self._push(data, 0.0)
             except EditorError:
-                self.kind, self.data, self.meshes, self.session.model, self.time = previous[0], previous[1], previous[2], previous[3], previous[4]
+                self.kind, self.data, self.asset, self.session.model, self.time = previous[0], previous[1], previous[2], previous[3], previous[4]
                 raise
             self.scene_id = scene_id
             self.sidecar = {k: dict(v) for k, v in sidecar.items()}
@@ -635,19 +614,7 @@ class StudioBridge:
             if self.kind == "studio":
                 status = self.session.update(data, t)
             else:
-                prev = getattr(self.session, "model", None)
-                model = ImportModel(data, self.meshes, prev)
-                mode, ms, tri, unique, *bounds = self.session.request(model.command())
-                self.session.model, self.session.time = model, t
-                self.session.stats = dict(
-                    parts=len(model.objects),
-                    materials=len(model.materials),
-                    plate_bores=0,
-                    triangles=int(tri),
-                    shapes=int(unique),
-                    bounds_mm=[round(float(x), 5) for x in bounds],
-                )
-                status = dict(**self.session.stats, bvh=mode, native_ms=float(ms), update_ms=cli.elapsed(start))
+                status = self.session.adopt(ImportModel(data, self.asset), t, start)
         except EditorError:
             raise
         except BrokenPipeError as exc:
@@ -657,6 +624,12 @@ class StudioBridge:
         except OSError as exc:
             raise EditorError(f"worker error: {exc}", 503) from exc
         self.data, self.time = data, float(t)
+        # Procedural mesh keys include the simulation tick. Keep the current
+        # shapes (including shared static geometry), not the entire timeline.
+        if self.mesh_cache and self.kind == "studio":
+            live = {self._shape_id(node) for node in self.session.model.objects}
+            for digest in self.mesh_cache.keys() - live:
+                del self.mesh_cache[digest]
         self.counts[status["bvh"]] = self.counts.get(status["bvh"], 0) + 1
         self.last = dict(bvh=status["bvh"], native_ms=status["native_ms"], update_ms=status["update_ms"])
         self.version += 1
@@ -796,16 +769,16 @@ class StudioBridge:
         require(shape in SCALABLE, f"scale is supported for {', '.join(sorted(SCALABLE))}; {key} is {shape or 'a group'}")
         sx, sy, sz = scale
         if shape == "box":
-            part["size"] = [r5(max(0.01, min(5000, a * b))) for a, b in zip(part["size"], scale)]
+            part["size"] = [r5(max(0.01, min(FAR, a * b))) for a, b in zip(part["size"], scale)]
         elif shape == "cylinder":
-            part["radius"] = r5(max(0.01, min(5000, part["radius"] * (sx + sz) / 2)))
-            part["height"] = r5(max(0.01, min(5000, part["height"] * sy)))
+            part["radius"] = r5(max(0.01, min(FAR, part["radius"] * (sx + sz) / 2)))
+            part["height"] = r5(max(0.01, min(FAR, part["height"] * sy)))
         elif shape == "sphere":
-            part["radius"] = r5(max(0.01, min(5000, part["radius"] * (sx + sy + sz) / 3)))
+            part["radius"] = r5(max(0.01, min(FAR, part["radius"] * (sx + sy + sz) / 3)))
         elif shape == "torus":
             k = (sx + sy + sz) / 3
-            part["radius"] = r5(max(0.01, min(5000, part["radius"] * k)))
-            part["tube"] = r5(max(0.01, min(5000, part["tube"] * k)))
+            part["radius"] = r5(max(0.01, min(FAR, part["radius"] * k)))
+            part["tube"] = r5(max(0.01, min(FAR, part["tube"] * k)))
 
     def _upsert_key(self, key, part, transform, t, label):
         require(self.kind == "studio", "keyframes need a Studio scene")
@@ -932,9 +905,13 @@ class StudioBridge:
         require(len(values) == 6 * n, "incomplete bounds", 500)
         return [values[i * 6 : i * 6 + 6] for i in range(n)]
 
+    @staticmethod
+    def _shape_id(node):
+        return hashlib.sha1(node.shape.encode()).hexdigest()[:16]
+
     def _mesh_blob(self, index):
         node = self.session.model.objects[index]
-        digest = hashlib.sha1(node.shape.encode()).hexdigest()[:16]
+        digest = self._shape_id(node)
         if digest not in self.mesh_cache:
             blob = bytes(self.session.request(f"mesh {index}"))
             n, f, bounds, body = export.unpack(blob)
@@ -966,13 +943,15 @@ class StudioBridge:
             camera = body.get("camera") or self._camera()
             require(isinstance(camera, dict), "camera must be an object")
             cam = dict(
-                eye=finite_vector(camera.get("eye"), label="eye", low=-1e6, high=1e6),
-                target=finite_vector(camera.get("target"), label="target", low=-1e6, high=1e6),
+                eye=finite_vector(camera.get("eye"), label="eye", low=-FAR, high=FAR),
+                target=finite_vector(camera.get("target"), label="target", low=-FAR, high=FAR),
                 fov=float(camera.get("fov", 30)),
                 aspect=float(camera.get("aspect", 1.0)),
             )
             require(1 <= cam["fov"] <= 150 and 0.05 <= cam["aspect"] <= 20, "invalid fov or aspect")
             origin, direction = ray_from_camera(cam, u, v)
+            if self.kind == "import":
+                return self._pick_native(body, origin, direction)
             boxes = self._bounds()
             candidates = []
             for i, box in enumerate(boxes):
@@ -1018,11 +997,57 @@ class StudioBridge:
                 result["method"] = "mrt-instance-id+ray-aabb+mesh"
             return result
 
+    def _pick_native(self, body, origin, direction):
+        """The worker's own ray, which costs the same for any number of triangles."""
+        i, t = self.session.request(tokens(["ray", *origin, *direction]))
+        i, t = int(i), float(t)
+        result = dict(ok=True, hit=i >= 0, method="worker-ray", worker_pid=self.pid)
+        if i >= 0:
+            node = self.session.model.objects[i]
+            result.update(
+                object_index=i,
+                instance_id=i + 1,
+                object=node.name,
+                part=node.name,
+                material=node.material,
+                distance_mm=r5(t),
+                point_mm=[r5(origin[k] + direction[k] * t) for k in range(3)],
+            )
+        hint = body.get("instance_id")
+        if isinstance(hint, int) and hint >= 0:
+            result.update(
+                mrt_instance_id=hint,
+                mrt_agrees=hint == result.get("instance_id", 0),
+                method="mrt-instance-id+worker-ray",
+            )
+        return result
+
     def _part_of(self, object_name):
         if self.kind != "studio":
             return object_name
         base = object_name.split("[", 1)[0]
         return base if base in self.data["parts"] else object_name
+
+    def download(self, body):
+        """Return the current native scene. Never accept an output path."""
+        with self.lock:
+            require(self.kind == "studio", "only native Studio scenes can be exported", 409)
+            require(not (body.keys() - {"format", "camera", "version"}), "unexpected export option")
+            require(body.get("version", self.version) == self.version, "scene changed; retry export", 409)
+            fmt = body.get("format")
+            require(fmt in ("json", "glb"), "choose json or glb")
+            if fmt == "glb":
+                try:
+                    return export.glb(self.session.model, lambda i: self.session.request(f"mesh {i}"))
+                except ValueError as exc:
+                    raise EditorError(f"GLB export: {exc}") from exc
+            data = self.data
+            if "camera" in body:
+                cam = body["camera"]
+                require(isinstance(cam, dict) and type(cam.get("fov")) in (int, float), "invalid camera")
+                view, _ = self._render_camera(dict(cam, aspect=1))
+                data = dict(data, camera=dict(eye=view[:3], target=view[3:6], fov=view[9]))
+            return (json.dumps(data, indent=2, allow_nan=False) + "\n").encode()
 
     # ---------------------------------------------------------- rendering
     def _camera(self):
@@ -1034,12 +1059,17 @@ class StudioBridge:
         base = self.session.model.camera  # eye3 target3 bg3 fov light
         if not camera:
             return list(base), 1.0
+        require(isinstance(camera, dict), "expected camera")
         eye = finite_vector(camera.get("eye"), label="eye")
         target = finite_vector(camera.get("target"), label="target")
-        require(math.hypot(eye[0] - target[0], eye[2] - target[2]) > 0.01, "vertical or coincident camera")
-        fov = float(camera.get("fov", base[9]))
-        aspect = float(camera.get("aspect", 1.0))
-        require(1 <= fov <= 150 and 0.05 <= aspect <= 20, "invalid fov or aspect")
+        try:
+            eye = aim(eye, target)
+        except ValueError as exc:
+            raise EditorError(str(exc)) from exc
+        fov = camera.get("fov", base[9])
+        aspect = camera.get("aspect", 1.0)
+        require(type(fov) in (int, float) and type(aspect) in (int, float)
+                and 1 <= fov <= 150 and 0.05 <= aspect <= 20, "invalid fov or aspect")
         if aspect > 1:
             fov = math.degrees(2 * math.atan(math.tan(math.radians(fov) / 2) * aspect))
         fov = min(150.0, fov)
@@ -1081,40 +1111,51 @@ class StudioBridge:
             spp = body.get("spp", 8)
             require(type(width) is int and 64 <= width <= 1024, "width must be an integer in [64, 1024]")
             require(type(spp) is int and 1 <= spp <= 256, "spp must be an integer in [1, 256]")
-            settings_path = body.get("settings", DEFAULT_PHOTO)
-            path = self.resolve_settings(settings_path)
-            options = read(path)
+            camera, aspect = self._render_camera(body.get("camera"))
+            use_study = self.scene_id.startswith("study:") and "settings" not in body
+            if use_study:
+                from examples.create.studies import studio_lights
+
+                bounds = self.session.stats["bounds_mm"]
+                span = max(b - a for a, b in zip(bounds, bounds[3:]))
+                settings_path = self.scene_id
+                # Rotate the automatic softboxes and sweep with the orbit.
+                # Explicit settings below stay fixed in world space.
+                live = dict(self.data, camera=dict(eye=camera[:3], target=camera[3:6]))
+                options = studio_lights(self.scene_id[6:], live, max(2, min(1200, span)))
+            elif self.kind == "import" and "settings" not in body:
+                # The file's own lights, or a sun and sky at the scale of the model.
+                settings_path, options = "daylight", photo.daylight(self.asset)
+            else:
+                settings_path = body.get("settings", DEFAULT_PHOTO)
+                options = read(self.resolve_settings(settings_path))
             if "hdri" in options:
                 hdri = (ROOT / options["hdri"]).resolve()
                 require(ROOT in hdri.parents and hdri.is_file(), "settings hdri must live in the repository")
                 options = dict(options, hdri=str(hdri))
-            if "textures" in options:
+            if not use_study and "textures" in options:
                 options = dict(options)
                 options.pop("textures")
             bounces = body.get("bounces")
             if bounces is not None:
                 require(type(bounces) is int and 1 <= bounces <= 32, "bounces must be in [1, 32]")
                 options = dict(options, bounces=bounces)
-            try:
-                extra = list(photo.settings(options, self.session.model.materials))
-            except ValueError as exc:
-                raise EditorError(f"photoreal settings: {exc}") from exc
-            camera, aspect = self._render_camera(body.get("camera"))
             counts_before = dict(self.counts)
-            start = time.perf_counter_ns()
             try:
-                rgb = self.session.request(
-                    tokens(["photo-pixels", width, spp, 0, 2, *camera, 0, 0, 0, 1, 0, 0, *extra])
+                result = self.session.frame(
+                    dict(width=width, spp=spp, photo=options, device=body.get("device", "cpu")),
+                    view=camera,
                 )
             except ValueError as exc:
                 raise EditorError(f"photoreal failed: {exc}") from exc
-            render_ms = cli.elapsed(start)
-            require(len(rgb) == width * width * 3, "incomplete pixels", 500)
-            png = export.png(width, rgb)
+            png = result["png"]
             self.renders["photoreal"] += 1
             return dict(
                 ok=True,
-                backend="photoreal-cpu",
+                backend="photoreal-" + result["device"],
+                **{key: result[key] for key in (
+                    "requested_device", "device", "adapter", "device_fallback"
+                ) if key in result},
                 width=width,
                 height=width,
                 spp=spp,
@@ -1123,7 +1164,7 @@ class StudioBridge:
                 cover_aspect=aspect,
                 png_base64=base64.b64encode(png).decode(),
                 png_bytes=len(png),
-                render_ms=render_ms,
+                render_ms=result["render_ms"],
                 worker_pid=self.pid,
                 bvh=self.last["bvh"],
                 scene_rebuilt=self.counts != counts_before,
@@ -1144,7 +1185,7 @@ class StudioBridge:
             wanted = set(keys)
             out = {}
             for i, node in enumerate(self.session.model.objects):
-                digest = hashlib.sha1(node.shape.encode()).hexdigest()[:16]
+                digest = self._shape_id(node)
                 if digest in wanted and digest not in out:
                     _, (n, f, bounds, body) = self._mesh_blob(i)
                     out[digest] = dict(
@@ -1200,7 +1241,7 @@ class StudioBridge:
                         name=node.name,
                         part=part,
                         material=node.material,
-                        shape=hashlib.sha1(node.shape.encode()).hexdigest()[:16],
+                        shape=self._shape_id(node),
                         pos=[r5(c) for c in p],
                         quat=[r5(c) for c in q],
                         scale=scale,
@@ -1240,18 +1281,18 @@ class StudioBridge:
                     world_pos=world_pos,
                     parent_world_quat=parent_q,
                     keys=[k["time"] for k in motion],
-                    animated=bool(motion),
+                    animated=bool(motion) or shape in ("cloth", "liquid"),
                 )
             cam = self.data["camera"]
             return dict(
                 ok=True,
                 version=self.version,
-                scene=dict(id=self.scene_id, kind=self.kind, **({"import": self.sidecar.get("__import__")} if self.kind == "import" else {})),
+                scene=dict(id=self.scene_id, kind=self.kind, **({"import": dict(self.sidecar["__import__"], notes=self.session.stats.get("notes", []))} if self.kind == "import" else {})),
                 scenes=self.scenes(),
                 worker=dict(pid=self.pid, alive=self.alive(), binary=str(self.binary.relative_to(ROOT)) if ROOT in self.binary.parents else str(self.binary)),
                 bvh=dict(mode=self.last["bvh"], native_ms=self.last["native_ms"], update_ms=self.last["update_ms"], counts=dict(self.counts)),
                 worker_pid=self.pid,
-                stats=dict(model_stats(self.session.stats)),
+                stats=dict(model_stats(self.session.stats), cached_meshes=len(self.mesh_cache)),
                 time=self.time,
                 duration=DURATION,
                 undo=dict(count=len(self.undo_stack), label=self.undo_stack[-1][0] if self.undo_stack else None),

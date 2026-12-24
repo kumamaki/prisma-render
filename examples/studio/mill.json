@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "camera": {"eye": [190, 200, 330], "target": [0, 88, 0], "fov": 30},
+  "materials": {
+    "wood": {"preset": "walnut", "rough": 0.34},
+    "steel": {"preset": "stainlessSteel", "rough": 0.2},
+    "dark": {"preset": "rubber"}
+  },
+  "parts": {
+    "foot": {"shape": "cylinder", "radius": 26, "height": 3, "bevel": 0.8, "sides": 96, "pos": [0, 1.5, 0], "material": "dark"},
+    "body": {
+      "shape": "lathe", "smooth": true, "sides": 128, "material": "wood",
+      "profile": [[0, 3], [27, 3], [28.6, 4], [29, 6], [28.6, 14], [26.5, 28], [23, 44], [20.5, 58], [19.6, 70], [20.3, 82], [22.6, 94], [25, 104], [26, 111], [25.6, 115], [24, 117], [0, 117]]
+    },
+    "ring": {"shape": "cylinder", "radius": 24.6, "height": 4, "bevel": 0.8, "sides": 128, "pos": [0, 119, 0], "material": "steel"},
+    "crank": {"pos": [0, 121, 0], "rot": [0, 28, 0]},
+    "dome": {
+      "parent": "crank", "shape": "lathe", "smooth": true, "sides": 128, "material": "steel",
+      "profile": [[0, 0], [23, 0], [23.4, 1], [22.6, 5], [19.5, 10], [14, 14.4], [8, 16.6], [5, 17], [0, 17]]
+    },
+    "post": {"parent": "crank", "shape": "cylinder", "radius": 4, "height": 14, "bevel": 0.6, "pos": [0, 22, 0], "material": "steel"},
+    "arm": {"parent": "crank", "shape": "sweep", "radius": 2.6, "smooth": true, "path": [[0, 27, 0], [10, 28.5, 0], [28, 31, 0], [46, 32, 0], [54, 32, 0]], "material": "steel"},
+    "nut": {"parent": "crank", "shape": "sphere", "radius": 5.4, "sides": 48, "pos": [0, 28.5, 0], "material": "steel"},
+    "pin": {"parent": "crank", "shape": "cylinder", "radius": 2.2, "height": 10, "pos": [54, 35, 0], "material": "steel"},
+    "knob": {
+      "parent": "crank", "shape": "lathe", "smooth": true, "sides": 96, "pos": [54, 37, 0], "material": "wood",
+      "profile": [[0, 0], [5, 0], [6.2, 1.2], [7, 4], [9.4, 10], [10.4, 15], [9.6, 20], [6.6, 23.6], [3, 25], [0, 25.2]]
+    }
+  }
+}

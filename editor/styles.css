@@ -131,6 +131,10 @@ kbd {
 .brand__mark { width: 20px; height: 20px; color: var(--accent); }
 .brand__name { font-weight: 650; font-size: var(--fs-lg); letter-spacing: .01em; }
 .spacer { flex: 1; }
+.render-controls { display: flex; align-items: center; gap: 8px; }
+.field--scene { min-width: 0; }
+.field--scene select { min-width: 0; width: 100%; }
+#compare-meta { overflow-wrap: anywhere; }
 .field select, .search input, .num input, .insp select {
   background: var(--bg); border: 1px solid var(--edge); border-radius: var(--radius);
   color: var(--text); min-height: var(--ctl-h);
@@ -141,6 +145,7 @@ kbd {
   background-position: calc(100% - 14px) 50%, calc(100% - 10px) 50%;
   background-size: 4px 4px; background-repeat: no-repeat;
 }
+.field--export select { width: 88px; }
 .history { display: flex; gap: 4px; }
 .telemetry { display: flex; gap: 2px; margin: 0 0 0 auto; padding: 0; }
 .telemetry > div {
@@ -434,6 +439,17 @@ input[type="range"]:focus-visible { outline: 2px solid var(--sel); outline-offse
   .toast { bottom: 16px; }
 }
 
+@media (max-width: 680px) {
+  .topbar__row--primary { height: auto; flex-wrap: wrap; padding-block: 8px; }
+  .render-controls { width: 100%; }
+  #render-btn { flex: 1; justify-content: center; }
+}
+@media (max-width: 560px) {
+  .field--export select { width: 76px; }
+  #render-btn { padding-inline: 4px; }
+  #render-btn svg { display: none; }
+  .compare__meta strong { display: none; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
 }

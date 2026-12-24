@@ -87,11 +87,13 @@ int main(int argc, char **argv) try {
   if (mode != "beauty" && mode != "fibers" && mode != "mask")
     throw std::invalid_argument("portrait mode");
   int bundles = number(argv[7], 0, 16000), workers = number(argv[8], 1, 128);
-  size_t budget = 1254 * 1254;
-  workbench::Map chart(argv[1], true, budget);
+  workbench::Map chart(argv[1], true);
   if (chart.w != 1254 || chart.h != 1254)
     throw std::invalid_argument("expected Mira chart");
-  Reference ref(chart.texels, chart.w, chart.h);
+  std::vector<V> texels;
+  for (int i = 0; i < chart.w * chart.h; ++i)
+    texels.push_back(chart.texel(i));
+  Reference ref(texels, chart.w, chart.h);
   auto start = Clock::now();
   Mesh mesh;
   Profile skull(mira::head);

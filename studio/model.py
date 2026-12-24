@@ -7,7 +7,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ZERO = [0, 0, 0]
-LIMIT = 1024 * 1024
+# Room for any document that fits in memory; not a budget for the scene.
+LIMIT = 1 << 30
+# Ten kilometres either way, in mm. Beyond it, positions lose their accuracy.
+FAR = 10_000_000
 
 
 def require(condition, why):
@@ -26,7 +29,7 @@ def parse(text, limit=LIMIT):
     def invalid(value):
         raise ValueError("non-finite number: " + value)
 
-    require(len(text) <= limit, f"input exceeds {limit // LIMIT} MiB")
+    require(len(text) <= limit, f"input exceeds {limit >> 20} MiB")
     return json.loads(text, object_pairs_hook=unique, parse_constant=invalid)
 
 
@@ -46,7 +49,7 @@ def fields(data, required, optional=""):
     require(not extra, f"unknown: {sorted(extra)}")
 
 
-def number(value, low=-5000, high=5000):
+def number(value, low=-FAR, high=FAR):
     require(
         type(value) in (int, float) and low <= value <= high,
         f"expected number in [{low}, {high}]",
@@ -54,12 +57,12 @@ def number(value, low=-5000, high=5000):
     return value
 
 
-def count(value, low=1, high=256):
+def count(value, low=1, high=1 << 20):
     require(type(value) is int, "expected integer")
     return number(value, low, high)
 
 
-def vector(value, n=3, low=-5000, high=5000):
+def vector(value, n=3, low=-FAR, high=FAR):
     require(
         isinstance(value, list) and len(value) == n, f"expected vector of length {n}"
     )
@@ -111,9 +114,18 @@ def rotate(q, p):
     return mul(mul(q, [*p, 0]), [-q[0], -q[1], -q[2], q[3]])[:3]
 
 
+def aim(eye, target):
+    """An eye that can see the target with a horizon."""
+    require(math.dist(eye, target) > 0.01, "the camera is at its own target")
+    if math.hypot(eye[0] - target[0], eye[2] - target[2]) > 0.01:
+        return eye
+    # Straight up or down has no horizon. Lean a hair, with north on top.
+    return [eye[0], eye[1], target[2] + max(0.02, 1e-4 * abs(eye[1] - target[1]))]
+
+
 def track(data):
     require(
-        isinstance(data, list) and 2 <= len(data) <= 128, "expected 2..128 keyframes"
+        isinstance(data, list) and len(data) >= 2, "expected two or more keyframes"
     )
     keys = []
     for frame in data:
@@ -148,6 +160,24 @@ def sample(keys, time):
     return keys[-1][1:]
 
 
+def scene_file(name, folder, previous):
+    """The model a document imports, read again only when it changes on disk."""
+    import imported
+
+    require(folder is not None, "this session cannot read model files")
+    require(isinstance(name, str) and name and "\0" not in name, "invalid import path")
+    file = Path(folder) / name
+    require(file.suffix.lower() in imported.SUFFIXES, "import needs a .glb, .gltf or .obj file")
+    require(file.is_file(), "missing file: " + name)
+    state = str(file.resolve()), imported.stamp(file)
+    old = getattr(previous, "imported", None)
+    if old is not None and old.state == state:
+        return old
+    scene = imported.load(file)
+    scene.state = state
+    return scene
+
+
 # Each record has a fixed field order for the native worker.
 SHAPES = {
     "box": ("size", "corner bevel", 6),
@@ -155,8 +185,9 @@ SHAPES = {
     "sphere": ("radius", "", 32),
     "torus": ("radius tube", "steps", 48),
     "plate": ("columns rows pitch height radius", "", 16),
+    "loft": ("profile", "", 48),
     "lathe": ("profile", "closed smooth", 48),
-    "sweep": ("radius path", "", 16),
+    "sweep": ("radius path", "smooth", 16),
     "extrude": ("height outline", "", 0),
 }
 
@@ -170,8 +201,10 @@ def primitive(obj):
         "shape material " + required,
         "parent pos rot repeat motion " + optional + (" sides" if sides else ""),
     )
+    if sides and obj.get("smooth") is True:
+        sides = 32 if kind == "sweep" else 128
     if sides:
-        sides = count(obj.get("sides", sides), 1, 64 if kind == "box" else 256)
+        sides = count(obj.get("sides", sides), 1, 64 if kind == "box" else 4096)
     args = [kind, sides]
     for key in (required + " " + optional).split():
         value = obj.get(key, 12 if key == "steps" else 0)
@@ -181,14 +214,14 @@ def primitive(obj):
         elif key in ("columns", "rows", "steps"):
             args.append(count(value))
         elif key == "size":
-            args.extend(vector(value, 3, 0.01, 5000))
+            args.extend(vector(value, 3, 0.01))
         elif key in ("profile", "path", "outline"):
             require(
-                isinstance(value, list) and 2 <= len(value) <= 256, "invalid " + key
+                isinstance(value, list) and len(value) >= 2, "invalid " + key
             )
             args.append(len(value))
             for point in value:
-                p = vector(point, 3 if key == "path" else 2)
+                p = vector(point, 5 if kind == "loft" else (3 if key == "path" else 2))
                 if key == "outline":
                     p.insert(1, 0)
                 args.extend(p)
@@ -209,12 +242,17 @@ class Node:
 
 
 class Model:
-    def __init__(self, data, time, previous, request):
-        fields(data, "version materials parts camera", "background light")
+    def __init__(self, data, time, previous, request, folder=None):
+        """`folder` resolves "import"; without one, a document names no files."""
+        self.imported = None
+        if isinstance(data, dict) and "import" in data:
+            fields(data, "version import", "materials parts camera background light")
+            self.imported = scene_file(data["import"], folder, previous)
+            if not {"materials", "parts", "camera"} <= data.keys():
+                data = {"materials": {}, "parts": {}, "camera": self.imported.view(), **data}
+        fields(data, "version materials parts camera", "background light import")
         count(data["version"], 1, 1)
         self.data = data
-        # The limit also applies to a sequence of valid small live patches.
-        # A committed document must always be loadable after "save".
         self.serialized = (
             previous.serialized
             if previous and previous.data is data
@@ -222,15 +260,11 @@ class Model:
                 json.dumps(data, separators=(",", ":"), allow_nan=False) + "\n"
             ).encode()
         )
-        require(len(self.serialized) <= LIMIT, "scene exceeds 1 MiB")
         camera = data["camera"]
         fields(camera, "eye target fov")
         eye = vector(camera["eye"])
         target = vector(camera["target"])
-        require(
-            math.hypot(eye[0] - target[0], eye[2] - target[2]) > 0.01,
-            "vertical or coincident camera",
-        )
+        eye = aim(eye, target)
         self.camera = [
             *eye,
             *target,
@@ -240,8 +274,8 @@ class Model:
         ]
         palette = data["materials"]
         require(
-            isinstance(palette, dict) and 1 <= len(palette) <= 256,
-            "expected 1..256 materials",
+            isinstance(palette, dict) and (palette or self.imported),
+            "expected one or more materials",
         )
         self.materials = {}
         for key, m in palette.items():
@@ -250,7 +284,7 @@ class Model:
                 require(preset in PRESETS, "unknown material preset: " + preset)
                 m = {**PRESETS[preset], **m}
                 del m["preset"]
-            fields(m, "color metal rough", "ior grain coat anisotropy emission")
+            fields(m, "color metal rough", "ior grain coat anisotropy")
             color = vector(m["color"], 3, 0, 1)
             metal = number(m["metal"], 0, 1)
             rough = number(m["rough"], 0, 1)
@@ -258,15 +292,12 @@ class Model:
             grain = number(m.get("grain", 0), 0, 1)
             coat = number(m.get("coat", 0), 0, 1)
             anisotropy = number(m.get("anisotropy", 0), 0, 1)
-            emission = vector(m.get("emission", [0, 0, 0]), 3, 0, 100)
             require(
                 ior == 1
                 or (
-                    ior >= 1.001
-                    and metal == grain == rough == coat == anisotropy == 0
-                    and emission == [0, 0, 0]
+                    ior >= 1.001 and metal == grain == rough == coat == anisotropy == 0
                 ),
-                "glass needs zero metal, grain, roughness, coat, anisotropy and emission",
+                "glass needs zero metal, grain, roughness, coat and anisotropy",
             )
             self.materials[name(key)] = [
                 *color,
@@ -276,12 +307,11 @@ class Model:
                 grain,
                 coat,
                 anisotropy,
-                *emission,
             ]
         parts = data["parts"]
         require(
-            isinstance(parts, dict) and 1 <= len(parts) <= 2048,
-            "expected 1..2048 nodes",
+            isinstance(parts, dict) and (parts or self.imported),
+            "expected one or more nodes",
         )
         # Edits copy only the path being changed. Identity (not equality,
         # where True == 1) permits reuse of validated immutable local nodes.
@@ -290,7 +320,10 @@ class Model:
         self.groups = {}
         self.holes = 0
         self.time = number(time, 0, 3600)
-        wire_size = 0
+        # Repeated instances share one local shape; moving a parent costs no
+        # extra solve. Long simulations run, and say so.
+        work = 0
+        self.notes = self.imported.report() if self.imported else []
         for key, obj in parts.items():
             name(key)
             try:
@@ -298,14 +331,18 @@ class Model:
                     previous
                     and previous.data["parts"].get(key) is obj
                     and key in previous.groups
-                    and (previous.time == time or "motion" not in obj)
+                    and (
+                        previous.time == time
+                        or ("motion" not in obj and obj.get("shape") not in ("cloth", "liquid"))
+                    )
                 ):
                     group = previous.groups[key]
                 else:
                     group = self.expand(key, obj, time, request)
-                require(
-                    len(self.nodes) + len(group) <= 2048, "expanded node limit exceeded"
-                )
+                if obj.get("shape") in ("sculpt", "hull", "inflate", "cloth", "liquid"):
+                    from procedural import workload
+
+                    work += workload(obj, time)
                 self.groups[key] = group
                 for node in group:
                     self.nodes[node.name] = node
@@ -314,16 +351,18 @@ class Model:
                             node.material in self.materials,
                             "missing material " + node.material,
                         )
-                        wire_size += len(node.shape)
-                        require(
-                            wire_size <= 16 * LIMIT, "expanded mesh input too large"
-                        )
                         self.objects.append(node)
                     if obj.get("shape") == "plate":
                         self.holes += obj["columns"] * obj["rows"]
             except ValueError as error:
                 raise ValueError(f"{key}: {error}") from error
-        require(self.objects, "no solids")
+        if work > 200_000_000:
+            self.notes.append("long simulation or fine sculpt: this scene takes a while to build")
+        require(self.objects or self.imported, "no solids")
+        # Imported materials follow the ones of the document, which win by name.
+        if self.imported:
+            for key, look in self.imported.looks.items():
+                self.materials.setdefault(key, look.row())
         self.world = {}
         self.depth = {}
         for key in self.nodes:
@@ -343,7 +382,7 @@ class Model:
                 self.rows[node.name] = prior
             else:
                 axes = [rotate(q, v) for v in ([1, 0, 0], [0, 1, 0], [0, 0, 1])]
-                row = tokens([slot, *p, *axes[0], *axes[1], *axes[2], node.shape]) + ";"
+                row = tokens([slot, *p, *axes[0], *axes[1], *axes[2]])
                 self.rows[node.name] = (node, slot, row)
 
     def expand(self, key, obj, time, request):
@@ -369,7 +408,11 @@ class Model:
             pos, rot = sample(keys, time)
         shape = material = None
         if "shape" in obj:
-            if obj["shape"] == "boolean":
+            if obj["shape"] in ("sculpt", "hull", "inflate", "cloth", "liquid"):
+                from procedural import record
+
+                shape = record(obj, time)
+            elif obj["shape"] == "boolean":
                 from csg import construct
 
                 shape = construct(obj, request)
@@ -421,6 +464,16 @@ class Model:
                 )
         return group
 
+    def names(self):
+        """Material of every drawn part, in the order the worker numbers them."""
+        names = {node.name: node.material for node in self.objects}
+        for key, _, look, *_ in self.imported.instances if self.imported else ():
+            # A part of the document may already use the name.
+            while key in names:
+                key += "_"
+            names[key] = look
+        return names
+
     def resolve(self, key, depth):
         require(
             depth <= 64 and key in self.nodes,
@@ -438,12 +491,28 @@ class Model:
         return self.world[key]
 
     def command(self):
+        # Send each shape once; later parts refer to it by order of appearance.
+        shapes, rows = {}, []
+        for node, _, row in self.rows.values():
+            index = shapes.get(node.shape)
+            if index is None:
+                shapes[node.shape] = len(shapes)
+                rows.append(f"{row} {node.shape};")
+            else:
+                rows.append(f"{row} @{index};")
+        tail = []
+        if self.imported:
+            slot = {key: i for i, key in enumerate(self.materials)}
+            rows.extend(self.imported.rows(len(shapes), slot))
+            own = self.data["materials"]
+            tail = self.imported.tail({k: i for k, i in slot.items() if k not in own})
         return " ".join(
             [
                 "update",
                 str(len(self.materials)),
                 *(tokens(m) for m in self.materials.values()),
-                str(len(self.objects)),
-                *(entry[2] for entry in self.rows.values()),
+                str(len(rows)),
+                *rows,
+                *tail,
             ]
         )

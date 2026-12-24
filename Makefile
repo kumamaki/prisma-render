@@ -1,4 +1,7 @@
-CXXFLAGS ?= -std=c++20 -O3 -ffp-contract=off -Wall -Wextra -Wpedantic
+# Build for the CPU that will render: the eight-wide BVH uses AVX2 when it can and
+# SSE2 or NEON pairs otherwise. Use `make ARCH=` for a portable binary.
+ARCH ?= $(shell $(CXX) -march=native -x c++ -E /dev/null >/dev/null 2>&1 && echo -march=native)
+CXXFLAGS ?= -std=c++20 -O3 -ffp-contract=off -fno-math-errno $(ARCH) -Wall -Wextra -Wpedantic
 HEADERS := $(wildcard include/prisma/*.hpp)
 EX := examples/berry-pop
 
@@ -53,13 +56,17 @@ build/gpu-scene: examples/compute/export.cpp examples/compute/stream.hpp example
 build/test-geometry: tests/geometry.cpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) -Iinclude -pthread $< -o $@
 
-build/studio: studio/main.cpp examples/compute/stream.hpp $(wildcard studio/*.hpp) $(HEADERS) | build
-	$(CXX) $(CXXFLAGS) -Iinclude -pthread $< -o $@
+build/studio: studio/main.cpp examples/compute/stream.hpp $(wildcard studio/*.hpp studio/vendor/*.h) $(HEADERS) | build
+	$(CXX) $(CXXFLAGS) -Iinclude -pthread $< -o $@ -ldl
 
 .PHONY: check-studio
 check-studio: build/test-geometry build/studio
 	./build/test-geometry
 	python3 tests/check_studio.py
+
+.PHONY: check-scenes
+check-scenes: build/studio
+	python3 tests/check_scenes.py
 
 .PHONY: check-csg
 check-csg: build/studio
@@ -73,8 +80,12 @@ check-photo: build/test-photo build/studio
 	./build/test-photo
 	python3 tests/check_photo.py
 
+.PHONY: check-portable
+check-portable: build/studio
+	python3 tests/check_portable.py
+
 .PHONY: check-portrait benchmark-portrait
-build/portrait: examples/portrait/main.cpp examples/portrait/mira.hpp studio/scene.hpp studio/textures.hpp $(HEADERS) | build
+build/portrait: examples/portrait/main.cpp examples/portrait/mira.hpp $(wildcard studio/*.hpp studio/vendor/*.h) $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) -Iinclude -Istudio -pthread $< -o $@
 
 build/test-portrait: tests/portrait.cpp $(HEADERS) | build
@@ -114,6 +125,9 @@ build/test-wire-scene: tests/wire_scene.cpp include/prisma/wire_scene.hpp $(HEAD
 .PHONY: check-assets
 check-assets: build/test-wire-scene
 	python3 tests/check_assets_gltf.py
+	python3 tests/check_gltf_occlusion.py
+	python3 tests/check_gltf_uvs.py
+	python3 tests/check_gltf_lights.py
 # === /assets-gltf ===
 
 # === physical-transport ===
@@ -170,3 +184,57 @@ build/test-product: tests/product.cpp $(HEADERS) | build
 check-product: build/test-product
 	./build/test-product
 # === /product ===
+
+# === photoreal-animation ===
+.PHONY: check-animation
+check-animation: build/studio
+	python3 tests/check_animation.py
+# === /photoreal-animation ===
+
+# === engine-v3 ===
+build/test-engine: tests/engine.cpp studio/look.hpp $(HEADERS) | build
+	$(CXX) $(CXXFLAGS) -Iinclude -pthread $< -o $@
+build/test-engine-portable: tests/engine.cpp studio/look.hpp $(HEADERS) | build
+	$(CXX) $(filter-out -march=native,$(CXXFLAGS)) -Iinclude -pthread $< -o $@
+
+.PHONY: check-engine
+check-engine: build/test-engine build/test-engine-portable build/studio
+	./build/test-engine
+	./build/test-engine-portable
+	python3 tests/check_engine.py
+# === /engine-v3 ===
+
+# === studio-device ===
+.PHONY: check-device
+check-device:
+	python3 tests/check_device.py
+# === /studio-device ===
+
+# === tuned ===
+# Profile-guided worker (GCC): same pixels, faster. Rendering a few small
+# Photoreal frames teaches the compiler which branches a real frame takes.
+.PHONY: tuned
+tuned: | build
+	rm -f build/tuned.gcda
+	$(CXX) $(CXXFLAGS) -fprofile-generate -fprofile-update=atomic -Iinclude -pthread -c studio/main.cpp -o build/tuned.o
+	$(CXX) -fprofile-generate -pthread build/tuned.o -o build/studio-train -ldl
+	python3 benchmarks/v3/train.py build/studio-train
+	$(CXX) $(CXXFLAGS) -fprofile-use -fprofile-partial-training -Iinclude -pthread -c studio/main.cpp -o build/tuned.o
+	$(CXX) -pthread build/tuned.o -o build/studio -ldl
+# === /tuned ===
+
+# === embree ===
+# Optional ray-throughput comparison: make bench-embree EMBREE=/path/to/embree
+.PHONY: bench-embree
+bench-embree: | build
+	$(CXX) $(CXXFLAGS) -Iinclude -isystem $(EMBREE)/include -pthread benchmarks/v3/embree.cpp -L$(EMBREE)/lib64 -Wl,-rpath,$(abspath $(EMBREE))/lib64 -lembree4 -o build/bench-embree
+	python3 benchmarks/v3/embree.py build/bench-embree
+# === /embree ===
+
+build/test-dynamics: tests/dynamics.cpp $(HEADERS) | build
+	$(CXX) $(CXXFLAGS) -Iinclude -pthread $< -o $@
+
+.PHONY: check-create
+check-create: build/test-dynamics build/studio
+	./build/test-dynamics
+	python3 tests/check_create.py

@@ -197,11 +197,136 @@ static void chalkAndSdf() {
   }
 }
 
+static void compensatedFurnace() {
+  V n{0, 0, 1}, t{1, 0, 0};
+  constexpr int samples = 65536;
+  float worst = 0;
+  for (float z : {.0001f, .003f, .03f, .11f, .33f, .88f, 1.f}) {
+    V wo{sqrtf(1 - z * z), 0, z};
+    for (float rough : {0.f, .05f, .17f, .35f, .5f, .71f, .94f, 1.f}) {
+      BSDF b(n, t, wo, 1, 1, rough, 0, 0);
+      b.physical(1, 1, true, 0);
+      double total = 0;
+      for (int i = 0; i < samples; ++i) {
+        V wi = b.sample(0, (i + .5f) / samples, fract(.754877666f * i));
+        auto f = b.eval(wi);
+        if (f.pdf > 0)
+          total += f.value.x / f.pdf;
+      }
+      worst = max(worst, float(abs(total / samples - 1)));
+    }
+  }
+  std::cout << "Compensated metal furnace worst error: " << worst << std::endl;
+  assert(worst < .02f);
+
+  // The compensation is per-channel, so it preferentially restores the
+  // strongest channel without needing to brighten or desaturate the others.
+  V color{.8f, .4f, .05f};
+  BSDF b(n, t, n, color, 1, 1, 0, 0);
+  b.physical(color, 1, true, 0);
+  V a = b.eval<false>(n).value, corrected = b.eval(n).value / a;
+  assert(corrected.x > corrected.y && corrected.y > corrected.z && corrected.z > 1);
+}
+
+static void metalEdges() {
+  V n{0, 0, 1}, t{1, 0, 0};
+  constexpr float c82 = .139173101f;
+  for (V color : {V(0), V(1), V(.92f, .4f, .03f)}) {
+    BSDF b(n, t, n, color, 1, .5f, 0, 0);
+    V old = b.fresnel(c82);
+    for (float strength : {0.f, .3f, 1.f}) {
+      b.physical(color, 1, false, strength);
+      assert(length(b.fresnel(c82) - mix(old, color, strength)) < 1e-6f);
+      assert(length(b.fresnel(1) - color) < 1e-6f && b.fresnel(0).x == 1);
+      for (int i = 0; i <= 1000; ++i) {
+        V F = b.fresnel(i / 1000.f);
+        for (int k = 0; k < 3; ++k)
+          assert(F[k] >= 0 && F[k] <= 1);
+      }
+    }
+  }
+}
+
+static void glassEnergy() {
+  V n{0, 0, 1};
+  constexpr int samples = 32768;
+  for (float rough : {.01f, .35f, 1.f}) {
+    for (float z : {.07f, .6f, 1.f}) {
+      V d{sqrtf(1 - z * z), 0, -z};
+      for (float from : {1.f, 1.52f}) {
+        float to = from == 1 ? 1.52f : 1.f;
+        Stream stream{84103};
+        double total = 0;
+        for (int i = 0; i < samples; ++i) {
+          V u = stream.rnd();
+          auto e = sampleGlass(d, n, n, from, to, rough, 0, -1, u.x, u.y, u.z, 0);
+          assert(std::isfinite(e.weight.x) && e.weight.x >= 0 && e.weight.x <= 1.00001f);
+          total += e.weight.x;
+          if (e.weight.x != 0) {
+            assert(abs(length(e.direction) - 1) < 1e-5f);
+            assert(e.transmitted ? dot(e.direction, n) < 0 : dot(e.direction, n) > 0);
+            assert(!e.transmitted || e.nextIor == to);
+          }
+        }
+        assert(total / samples > .1 && total / samples <= 1.00001);
+        if (rough == .01f && z > .5f)
+          assert(total / samples > .99);
+      }
+    }
+  }
+  auto tir = sampleGlass(unit({1, 0, -.4f}), n, n, 1.52f, 1, 0, 0, -1, 0, 0, .9f, 0);
+  assert(!tir.transmitted && tir.weight.x == 1 && tir.direction.z > 0);
+  // An aggressive shading normal would send a smooth reflection below g.
+  auto guarded = sampleGlass(-n, unit({1, 0, .3f}), n, 1, 1.52f, 0, 1, -1, 0, 0, 0, 0);
+  assert(!guarded.transmitted && length(guarded.direction - n) < 1e-6f);
+}
+
+static void dispersiveGlass() {
+  V n{0, 0, 1}, d = unit({1, 0, -.8f});
+  constexpr float ior = 1.52f;
+  assert(channelIor(ior, 1, 0) < ior && channelIor(ior, 1, 1) == ior &&
+         channelIor(ior, 1, 2) > ior);
+  assert(channelIor(1, 1, 2) == 1);
+  V transmitted[3];
+  for (int k = 0; k < 3; ++k) {
+    auto e = sampleGlass(d, n, n, 1, ior, 0, 1, -1, 0, 0, .999f, (k + .5f) / 3);
+    assert(e.transmitted && e.channel == k && e.nextIor == channelIor(ior, 1, k));
+    transmitted[k] = e.direction;
+    auto exit = sampleGlass(e.direction, n, n, e.nextIor, 1, 0, 1, k, 0, 0, .999f, .9f);
+    assert(exit.transmitted && exit.channel == k && exit.nextIor == 1 && exit.weight.x == 1);
+    assert(length(exit.direction - d) < 1e-5f);
+  }
+  assert(transmitted[0].x > transmitted[1].x && transmitted[1].x > transmitted[2].x);
+
+  // Uniform white radiance on both sides must integrate to white. Verify
+  // each reflection and transmission estimator against exact per-band Fresnel.
+  constexpr int steps = 1024;
+  V reflected, through;
+  for (int i = 0; i < steps; ++i) {
+    for (int k = 0; k < 3; ++k) {
+      auto e = sampleGlass(d, n, n, 1, ior, 0, 1, -1, 0, 0, (i + .5f) / steps, (k + .5f) / 3);
+      (e.transmitted ? through : reflected) += e.weight;
+    }
+  }
+  reflected = reflected / (3 * steps);
+  through = through / (3 * steps);
+  for (int k = 0; k < 3; ++k) {
+    float R = dielectric(d, n, 1, channelIor(ior, 1, k)).reflection;
+    assert(abs(reflected[k] - R) < .001f && abs(through[k] - (1 - R)) < .001f);
+  }
+  assert(length(through + reflected - V(1)) < .001f);
+}
+
 int main() {
   paths();
   whiteFurnace();
   chalkAndSdf();
+  compensatedFurnace();
+  metalEdges();
+  glassEnergy();
+  dispersiveGlass();
   panorama();
   scattering();
-  std::cout << "PASS HDR, direction PDF, GGX energy and display response\n";
+  std::cout << "PASS HDR, direction PDF, GGX energy, metal edge, rough and dispersive glass, "
+               "display response\n";
 }

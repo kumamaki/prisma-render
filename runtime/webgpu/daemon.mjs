@@ -131,6 +131,8 @@ export class PersistentWebGpuRuntime {
       ? { gpu: this.gpuProvider, usage: this.usage, mapMode: this.mapMode }
       : await this.#loadNodeWebGpu();
 
+    // Dawn's instance must outlive its adapter, queues and pending native callbacks.
+    this.instance = gpu;
     this.usage = usage;
     this.mapMode = mapMode;
     this.adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
@@ -872,8 +874,11 @@ export class PersistentWebGpuRuntime {
     for (const tex of Object.values(this.textures)) tex?.destroy?.();
     this.buffers = {};
     this.textures = {};
+    this.bindGroups = { raster: null, trace: null, tonemap: null };
+    this.renderPipeline = this.tracePipeline = this.tonemapPipeline = null;
+    this.pbrModule = this.ptModule = null;
     this.device?.destroy?.();
-    this.device = null;
+    this.device = this.adapter = this.instance = null;
   }
 }
 

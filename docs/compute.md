@@ -142,3 +142,56 @@ GPU arithmetic, ray ties and refraction near a boundary can produce different
 pixels. The checks use identical OBJ bytes and compare display RGB, not
 physical realism. See [validation limits and measured differences](../benchmarks/speed/README.md#webgpu-output-check).
 There is no native Apple GPU timing in the archive.
+
+## Studio Photoreal on WebGPU
+
+Use the optional Dawn runtime for Studio `render` on Metal (macOS), Vulkan
+(Linux), or D3D12 (Windows where supported by the binding). For example:
+
+```sh
+./prisma render scene.json --photo photo.json --device auto --width 512 --spp 32 --out frame.png
+./prisma render scene.json --photo photo.json --device gpu --width 64 --spp 8 --out linear.exr
+```
+
+Run `./prisma devices` to check the worker build and adapter discovery.
+Discovery is not a scene compatibility test. The CLI accepts `--device` for
+`preview`, `render` and `benchmark`. JSONL `preview` and `render` accept
+the same `device` key. Compare `requested_device` with `device`.
+[Measure paired frames](../benchmarks/device/README.md) before choosing a device for speed.
+ `cpu` is the default
+and does not probe for an adapter. `auto` tries WebGPU only for supported
+scenes, on a non-software adapter, and at or above 4,194,304 pixel-samples
+(`width * width * spp`). This cutoff is a policy, not a measured speed claim.
+If the probe fails or times out, or GPU rendering fails or exceeds its
+300-second process timeout, `auto` renders the frame on CPU. Read `device`
+for the actual choice and `device_fallback` for the reason when `auto` uses
+CPU. Explicit `gpu` errors rather than silently changing renderer; add
+`--allow-software` to that mode for validation only. Software timings are
+suppressed. Existing Fast `--webgpu` remains available; with Fast `render`,
+`auto` requires `--depth 1` instead of reducing the CPU default depth.
+
+The `photo-gpu` worker exports the private displaced BVH, softboxes, lens,
+procedural and image texture parameters, map texels, and the CPU LayerEnergy
+and Sobol tables. Dawn batches up to four samples per dispatch over bounded
+pixel tiles and reads back float32 RGB sums and squared-luminance sums.
+The worker averages RGB without exposure for EXR; for PNG or PPM it uses
+exactly the same denoiser and film as the CPU path. At equal distances
+the shader keeps the lowest triangle index and the CPU the first one its
+binary tree reaches. Those ties and floating-point shader arithmetic can
+cause pixel differences. The GPU limit is 2048 pixels per side and 256 spp.
+
+HDR panoramas travel with their CDF rounded up to the 24-bit grid of the
+random numbers, so both devices pick the same texel. Denoising, exposure,
+tone curve and glare run in the worker after the readback, shared with the CPU.
+CPU worker overrides and options that change the integrator (`blue_noise`,
+`seed`, `noise`, `oidn`, `detail`, `energy`, `metal_edge`, `glass_rough`,
+`dispersion`), imported Photoreal models, `sky` and `haze` are CPU-only: `auto` reports a CPU selection reason and forced
+`gpu` rejects them.
+Progressive checkpoint output remains Fast-only. Height maps are supported
+through CPU mesh displacement, not a second application in the shader.
+
+`make check-device` tests selection and CPU recovery without a GPU.
+After building `build/studio`, run `tests/check_photo_gpu.py` with Python
+for a matched linear comparison and a denoised HDR product shot. It skips when Dawn or an eligible
+adapter is unavailable. Pass `--allow-software` to compare on software, or
+`--packet-only` to check serialization and displacement without Dawn.

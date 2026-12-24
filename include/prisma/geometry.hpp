@@ -18,7 +18,7 @@ inline Mesh finish(Mesh m, size_t faces) {
     require(std::isfinite(dot(v.p, v.p)) && abs(dot(v.n, v.n) - 1) < .001f);
   return m;
 }
-inline void check(int sides) { require(sides >= 3 && sides <= 512); }
+inline void check(int sides) { require(sides >= 3 && sides <= 4096); }
 inline V radial(int i, int n) {
   float a = tau * (i % n) / n;
   return {cosf(a), 0, sinf(a)};
@@ -94,10 +94,101 @@ inline void checkProfile(std::span<const Section> profile, bool closed) {
   detail::require(area > 0);
 }
 
+// Round a coarse polyline into a curve through the same points. A tangent
+// follows the longer neighbour, so a straight wall next to a small bevel stays
+// straight. Turns with a cosine below `crease` stay sharp. Pieces are added only
+// where the line bends, at most `step` radians each.
+inline std::vector<V> curve(std::span<const V> path, bool closed = false, float crease = -1,
+                            float step = .1f) {
+  detail::require(path.size() >= 2 && path.size() <= 65536 && step > .01f);
+  const int n = int(path.size()), spans = closed ? n : n - 1;
+  std::vector<V> chord(spans);
+  std::vector<float> size(spans);
+  for (int i = 0; i < spans; i++) {
+    V d = path[(i + 1) % n] - path[i];
+    size[i] = length(d);
+    detail::require(std::isfinite(size[i]) && size[i] > 1e-6f);
+    chord[i] = d / size[i];
+  }
+  // The shared tangent at a point, or zero at an end or a crease.
+  auto joint = [&](int i) {
+    if (!closed && (i == 0 || i == n - 1))
+      return V{};
+    int a = (i + spans - 1) % spans, b = i % spans;
+    if (dot(chord[a], chord[b]) < crease)
+      return V{};
+    return unit(chord[a] * (size[a] * size[a]) + chord[b] * (size[b] * size[b]));
+  };
+  std::vector<V> out;
+  for (int i = 0; i < spans; i++) {
+    V a = path[i], b = path[(i + 1) % n], u = chord[i];
+    V from = joint(i), to = joint((i + 1) % n);
+    // Without a tangent at one side, continue as a circular arc.
+    bool start = dot(from, from) > .5f, end = dot(to, to) > .5f;
+    if (!start)
+      from = end ? u * (2 * dot(to, u)) - to : u;
+    if (!end)
+      to = start ? u * (2 * dot(from, u)) - from : u;
+    float bend = acosf(std::clamp(dot(from, u), -1.f, 1.f)) + acosf(std::clamp(dot(to, u), -1.f, 1.f));
+    int pieces = std::clamp(int(ceilf(bend / step - 1e-3f)), 1, 32);
+    float reach = size[i] / sq(cosf(min(bend, pi) / 4));
+    out.push_back(a);
+    for (int k = 1; k < pieces; k++) {
+      float t = float(k) / pieces, s = 1 - t;
+      out.push_back(a * (s * s * (1 + 2 * t)) + b * (t * t * (3 - 2 * t)) +
+                    (from * s - to * t) * (reach * s * t));
+    }
+  }
+  if (!closed)
+    out.push_back(path.back());
+  // Stay within the limit of the solids below. Coarser steps end at `path` itself.
+  if (out.size() > 512 && step < 2 * pi)
+    return curve(path, closed, crease, step * 1.5f);
+  return out;
+}
+
+// The same for a lathe profile. Corners of more than 60 degrees stay sharp and a
+// shallow end on the axis closes as a dome. If the curve would leave the valid
+// range, such as in a very thin wall, keep the original points.
+inline constexpr float sharpCorner = .5f;
+inline std::vector<Section> curve(std::span<const Section> profile, bool closed = false) {
+  std::vector<Section> kept(profile.begin(), profile.end()), out;
+  checkProfile(profile, closed);
+  if (kept.size() < 3)
+    return kept;
+  std::vector<V> path;
+  // Mirror an end on the axis so that the tangent there is horizontal.
+  bool first = !closed && !kept.front().radius, last = !closed && !kept.back().radius;
+  if (first)
+    path.push_back({-kept[1].radius, kept[1].y, 0});
+  for (auto s : kept)
+    path.push_back({s.radius, s.y, 0});
+  if (last)
+    path.push_back({-kept[kept.size() - 2].radius, kept[kept.size() - 2].y, 0});
+  auto line = curve(path, closed, sharpCorner);
+  // Keep the height as drawn, so that a base still rests on the floor.
+  auto [low, high] =
+      std::minmax_element(kept.begin(), kept.end(), [](auto a, auto b) { return a.y < b.y; });
+  for (V p : line)
+    if (p.x > 1e-5f)
+      out.push_back({p.x, std::clamp(p.y, low->y, high->y)});
+  if (first)
+    out.insert(out.begin(), kept.front());
+  if (last)
+    out.push_back(kept.back());
+  try {
+    checkProfile(out, closed);
+  } catch (const std::invalid_argument &) {
+    return kept;
+  }
+  return out;
+}
+
 // Trace the outer wall from bottom to top. Return down the inside for hollow
 // vessels. Closed profiles (e.g. a gasket) join last to first instead of the axis.
+// `smooth` shares normals between bands, except across turns with a cosine below `crease`.
 inline Mesh lathe(std::span<const Section> profile, int sides = 48, bool closed = false,
-                  bool smooth = false) {
+                  bool smooth = false, float crease = -1) {
   detail::check(sides);
   checkProfile(profile, closed);
   int n = int(profile.size());
@@ -115,8 +206,11 @@ inline Mesh lathe(std::span<const Section> profile, int sides = 48, bool closed 
     for (int k = 0; k < 2; k++) {
       auto s = profile[(i + k) % n];
       V face = dir;
-      if (smooth && (closed || (i + k > 0 && i + k < n - 1)))
-        face = unit(dir + normal((i + (k ? 1 : n - 1)) % n));
+      if (smooth && (closed || (i + k > 0 && i + k < n - 1))) {
+        V next = normal((i + (k ? 1 : n - 1)) % n);
+        if (dot(dir, next) >= crease)
+          face = unit(dir + next);
+      }
       detail::require(dot(face, face) > .99f);
       for (int j = 0; j < sides; j++) {
         V d = detail::radial(j, sides);

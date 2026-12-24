@@ -12,12 +12,8 @@ def construct(obj, request):
     except ImportError as error:
         raise ValueError("boolean nodes require studio/requirements-csg.txt") from error
 
-    count = 0
-
     def operand(node, depth):
-        nonlocal count
-        count += 1
-        require(depth <= 8 and count <= 63, "CSG tree too large")
+        require(depth <= 64, "CSG operations nested deeper than 64")
         require(isinstance(node, dict) and "shape" in node, "expected operand")
         if node["shape"] == "boolean":
             fields(node, "shape op left right", "pos rot")
@@ -29,7 +25,7 @@ def construct(obj, request):
             )
             record = primitive(dict(node, material="operand"))
             n, f, _, data = unpack(request("primitive " + record))
-            require(f <= 32768, "operand too large")
+            require(f <= 1 << 22, "operand too large")
             # Export positions in metres; weld coincident hard-edge vertices
             # exactly, then map original indices to the compacted vertices.
             xyz = np.frombuffer(data, dtype="<f4", count=n * 3).reshape(-1, 3)
@@ -61,7 +57,7 @@ def construct(obj, request):
             result.status() == md.Error.NoError and not result.is_empty(),
             "empty or invalid boolean",
         )
-        require(result.num_tri() <= 32768, "CSG result too large")
+        require(result.num_tri() <= 1 << 22, "CSG result too large")
         return result
 
     mesh = combine(obj, 0).to_mesh()

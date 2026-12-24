@@ -66,6 +66,12 @@ struct Lighting {
     if (m.ior > 1)
       return Surface::boundary({m.ior, (V(1) - m.color) * 2.f});
     V base = m.color;
+    if (!scene.skins.empty()) {
+      const auto &skin = scene.skins[object.ink];
+      Ink worn = m;
+      skin.apply(worn, v);
+      base = vmin(worn.color * v.local + skin.light(v), 1);
+    }
     if (m.grain > 0) {
       V p = v.local * V(.41f, .025f, .41f);
       float g = .45f * noise(p) + .28f * noise(p * 2.2f) +
@@ -103,11 +109,10 @@ struct Lighting {
       float distance = length(d);
       float cos = sat(dot(n, unit(d)));
       if (cos > 0) {
-        auto shadow = scene.mesh.trace({v.p + n * (4 * eps), unit(d)}, visible, distance);
+        auto shadow = scene.trace({v.p + n * (4 * eps), unit(d)}, visible, distance);
         bool occluded = false;
         if (shadow.id >= 0) {
-          auto &vtx = scene.mesh.points[scene.mesh.faces[shadow.id].a];
-          int slot = scene.objects[int(vtx.attr.x)].ink;
+          int slot = scene.objects[scene.world.object(shadow)].ink;
           occluded = scene.palette[slot].ior == 1;
         }
         e += b.rgb * (b.power * cos * (occluded ? .18f : 1.f) / max(.5f, dot(d, d)));
@@ -116,11 +121,11 @@ struct Lighting {
     return e;
   }
   V shade(Ray r, const Samples &s, int reflections, const Vapor &vapor) const {
-    auto h = scene.mesh.trace(r);
+    auto h = scene.trace(r);
     V rgb = surface(r, s, reflections, h);
     return vapor.apply(r, h.t, rgb);
   }
-  V surface(Ray r, const Samples &s, int reflections, Hit h) const {
+  V surface(Ray r, const Samples &s, int reflections, Contact h) const {
     if (h.id < 0) {
       // Project a graduated cyclorama onto a plane facing the camera.
       V back = unit(V(r.o.x, 0, r.o.z)), side = cross(V(0, 1, 0), back);
@@ -140,12 +145,12 @@ struct Lighting {
         for (int i = 0; i < 2; i++) {
           auto &b = boxes[i];
           V toward = b.sample(s.at(4 + i * 2), s.at(5 + i * 2)) - p;
-          if (scene.mesh.trace<true>({p + V(0, eps, 0), unit(toward)}, visible, length(toward))
+          if (scene.trace<true>(scene.world, {p + V(0, eps, 0), unit(toward)}, length(toward), 0)
                   .id >= 0)
             shadow += (i ? .24f : .48f);
         }
         floor *= 1 - shadow * ease(8, 3, radius);
-        auto bounds = scene.mesh.bounds();
+        auto bounds = scene.world.bounds();
         V span = bounds.hi - bounds.lo;
         if (bounds.lo.y < .02f) {
           V d = (p - (bounds.lo + bounds.hi) * .5f) / vmax(span, .01f);
@@ -155,7 +160,7 @@ struct Lighting {
       return floor;
     }
     return transportFromHit(
-        scene.mesh, r, h, [&](auto &v, Kind k, bool front) { return material(v, k, front); },
+        scene, r, h, [&](auto &v, Kind k, bool front) { return material(v, k, front); },
         [&](Ray b, float blur) { return environment(b, blur); },
         [&](auto &v, V n) { return direct(v, n); }, 10, reflections);
   }

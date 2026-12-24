@@ -1,4 +1,7 @@
 #pragma once
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -115,9 +118,28 @@ struct Field {
 inline Field field(V p) {
   int x = int(floorf(p.x)), y = int(floorf(p.y)), z = int(floorf(p.z));
   V d = p - V(x, y, z), t = d * d * (V(3) - d * 2), slope = d * (V(1) - d) * 6;
+#if defined(__AVX2__)
+  // Evaluate eight lattice hashes modulo 2^32 in parallel, not the interpolation.
+  __m256i hashes = _mm256_add_epi32(
+      _mm256_set1_epi32(int(grid(x, y, z))),
+      _mm256_setr_epi32(0, 73856093, 19349663, 73856093 + 19349663, 83492791, 83492791 + 73856093,
+                        83492791 + 19349663, 83492791 + 73856093 + 19349663));
+  hashes = _mm256_xor_si256(hashes, _mm256_srli_epi32(hashes, 16));
+  hashes = _mm256_mullo_epi32(hashes, _mm256_set1_epi32(0x7feb352d));
+  hashes = _mm256_xor_si256(hashes, _mm256_srli_epi32(hashes, 15));
+  hashes = _mm256_mullo_epi32(hashes, _mm256_set1_epi32(int(0x846ca68bu)));
+  hashes = _mm256_xor_si256(hashes, _mm256_srli_epi32(hashes, 16));
+  alignas(32) float corners[8];
+  _mm256_store_ps(corners,
+                  _mm256_sub_ps(_mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_srli_epi32(hashes, 8)),
+                                              _mm256_set1_ps(0x1p-23f)),
+                                _mm256_set1_ps(1.f)));
+  auto [a, b, c, e, f, g, h, l] = corners;
+#else
   auto corner = [&](int i, int j, int k) { return u01(hash32(grid(x + i, y + j, z + k))) * 2 - 1; };
   float a = corner(0, 0, 0), b = corner(1, 0, 0), c = corner(0, 1, 0), e = corner(1, 1, 0);
   float f = corner(0, 0, 1), g = corner(1, 0, 1), h = corner(0, 1, 1), l = corner(1, 1, 1);
+#endif
   float A = mix(a, b, t.x), B = mix(c, e, t.x), C = mix(f, g, t.x), D = mix(h, l, t.x);
   float base = mix(A, B, t.y), top = mix(C, D, t.y);
   return {mix(base, top, t.z), slope * V(mix(mix(b - a, e - c, t.y), mix(g - f, l - h, t.y), t.z),
@@ -125,11 +147,69 @@ inline Field field(V p) {
 }
 inline float noise(V p) { return field(p).value; }
 
+// Screen-space blue noise: one Owen-scrambled Sobol sequence walks the image in
+// Morton order (Ahmed and Wonka 2020, with the hash-based scrambling of Laine
+// and Karras 2011 in Vegdahl's 2021 form). Neighbouring pixels then receive
+// complementary samples, so the remaining error is high frequency and a
+// denoiser or the eye removes it more easily.
+namespace blue {
+inline uint32_t reverse(uint32_t x) {
+  x = ((x >> 1) & 0x55555555u) | ((x & 0x55555555u) << 1);
+  x = ((x >> 2) & 0x33333333u) | ((x & 0x33333333u) << 2);
+  x = ((x >> 4) & 0x0f0f0f0fu) | ((x & 0x0f0f0f0fu) << 4);
+  x = ((x >> 8) & 0x00ff00ffu) | ((x & 0x00ff00ffu) << 8);
+  return (x >> 16) | (x << 16);
+}
+// Owen scrambling of a bit-reversed value.
+inline uint32_t scramble(uint32_t x, uint32_t seed) {
+  x ^= x * 0x3d20adeau;
+  x += seed;
+  x *= (seed >> 16) | 1;
+  x ^= x * 0x05526c56u;
+  x ^= x * 0x53a22864u;
+  return x;
+}
+// Second Sobol dimension, bit reversed: the Pascal matrix modulo two.
+inline uint32_t pascal(uint32_t x) {
+  x ^= (x >> 1) & 0x55555555u;
+  x ^= (x >> 2) & 0x33333333u;
+  x ^= (x >> 4) & 0x0f0f0f0fu;
+  x ^= (x >> 8) & 0x00ff00ffu;
+  x ^= (x >> 16) & 0x0000ffffu;
+  return x;
+}
+inline uint32_t spread(uint32_t x) {
+  x = (x | (x << 8)) & 0x00ff00ffu;
+  x = (x | (x << 4)) & 0x0f0f0f0fu;
+  x = (x | (x << 2)) & 0x33333333u;
+  return (x | (x << 1)) & 0x55555555u;
+}
+// Coordinate `axis` (0 or 1) of independent two-dimensional pattern `pair`.
+inline float sample(uint32_t order, uint32_t pair, int axis, uint32_t seed = 0) {
+  const uint32_t key = hash32(0x9e3779b9u * (pair + 1) + seed);
+  const uint32_t i = reverse(scramble(reverse(order), key));
+  return u01(reverse(axis ? scramble(pascal(i), hash32(key ^ 0x5bd1e995u))
+                          : scramble(i, hash32(key ^ 0x1b873593u))));
+}
+} // namespace blue
+
 // Scrambled shifts preserve the integration pattern across the timeline.
 struct Samples {
   uint32_t pixel;
   int step;
+  bool blue = false; // use the image-wide sequence at position `order`
+  uint32_t order = 0, seed = 0;
+  // Up to 4096 x 4096 pixels of 256 samples fit the 32-bit sequence index.
+  Samples ordered(int x, int y, int spp, uint32_t key = 0) const {
+    int bits = 0;
+    while ((1 << bits) < spp)
+      ++bits;
+    uint32_t cell = prisma::blue::spread(uint32_t(x)) | (prisma::blue::spread(uint32_t(y)) << 1);
+    return {pixel, step, true, (cell << bits) | uint32_t(step), key};
+  }
   float at(int i) const {
+    if (blue)
+      return prisma::blue::sample(order, uint32_t(i / 2), i % 2, seed);
     constexpr float stride[] = {.754877666f, .569840296f, .414213562f, .732050808f,
                                 .618033989f, .324717957f, .141592654f, .718281828f,
                                 .236067978f, .645751311f, .302775638f, .795831523f,

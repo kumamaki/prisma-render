@@ -68,5 +68,24 @@ int main() {
   invalid([] { extrude(std::array<V, 3>{}, 1); });
   invalid([] { lathe(std::array<Section, 2>{{{2, 10}, {2, 0}}}); });
   invalid([] { lathe(std::array<Section, 4>{{{2, 0}, {3, 4}, {3, 2}, {2, 6}}}); });
+  // A coarse circle becomes round, corners and straight walls survive.
+  auto round = curve(std::array<Section, 5>{{{0, -10}, {7.0711f, -7.0711f}, {10, 0}, {7.0711f, 7.0711f}, {0, 10}}});
+  assert(round.size() > 20 && !round.front().radius && !round.back().radius);
+  for (auto s : round)
+    assert(abs(hypotf(s.radius, s.y) - 10) < .06f);
+  std::array<Section, 4> can{{{0, 0}, {20, 0}, {20, 50}, {0, 50}}};
+  assert(curve(can).size() == can.size());
+  for (auto s : curve(std::array<Section, 5>{{{18, 0}, {20, 2}, {20, 98}, {18, 100}, {12, 101}}}))
+    assert(s.radius < 20.02f && s.y >= 0 && s.y <= 101);
+  std::array<Section, 5> cup{{{17, 0}, {19, 1}, {20, 4}, {18, 4}, {15, 2}}};
+  assert(curve(cup, true).size() > 5);
+  for (auto s : curve(cup, true))
+    assert(s.y >= 0 && s.y <= 4);
+  solidMesh(lathe(round, 64, false, true, sharpCorner));
+  std::vector<V> zigzag;
+  for (int i = 0; i < 512; i++)
+    zigzag.push_back({float(i % 2), float(i), 0});
+  assert(curve(zigzag).size() <= 512);
+  solidMesh(sweep(curve(std::array<V, 3>{{{0, 0, 0}, {0, 9, 0}, {9, 9, 0}}}), 1));
   std::cout << "PASS geometry: winding, volume, welded incidence, Euler and bore rays\n";
 }

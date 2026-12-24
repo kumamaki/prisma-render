@@ -1,0 +1,87 @@
+{
+  "hdri": "benchmarks/espresso/photo/studio.hdr",
+  "gain": 0.55,
+  "rotation": 112,
+  "ev": 0.48,
+  "floor": [
+    0.39,
+    0.45,
+    0.51
+  ],
+  "floor_rough": 0.52,
+  "sweep": {
+    "angle": 12,
+    "start": 240,
+    "radius": 125
+  },
+  "lights": [
+    {
+      "pos": [
+        -180,
+        290,
+        125
+      ],
+      "target": [
+        0,
+        74,
+        0
+      ],
+      "size": [
+        134,
+        270
+      ],
+      "radiance": [
+        7.5,
+        6.7,
+        5.5
+      ]
+    },
+    {
+      "pos": [
+        283,
+        185,
+        -85
+      ],
+      "target": [
+        0,
+        65,
+        0
+      ],
+      "size": [
+        65,
+        210
+      ],
+      "radiance": [
+        7.1,
+        8.5,
+        10.5
+      ]
+    },
+    {
+      "pos": [
+        196,
+        192,
+        252
+      ],
+      "target": [
+        0,
+        68,
+        0
+      ],
+      "size": [
+        200,
+        150
+      ],
+      "radiance": [
+        1.8,
+        1.6,
+        1.45
+      ]
+    }
+  ],
+  "bounces": 9,
+  "denoise": true,
+  "blue_noise": true,
+  "energy": true,
+  "tonemap": "agx"
+}

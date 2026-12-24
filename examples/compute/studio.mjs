@@ -11,7 +11,7 @@ async function main() {
   const progressive = process.argv.indexOf('--progressive', 4);
   const folder = progressive < 0 ? null : process.argv[progressive + 1];
   const bytes = readFileSync(0);
-  const backend = process.platform === 'darwin' ? 'metal' : 'vulkan';
+  const backend = { darwin: 'metal', win32: 'd3d12' }[process.platform] ?? 'vulkan';
   const gpu = create(['backend=' + backend]);
   const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) throw Error('No ' + backend + ' adapter');

@@ -1,11 +1,8 @@
 #pragma once
 #include "math.hpp"
+#include "wide.hpp"
+#include <future>
 #include <limits>
-#if defined(__SSE2__)
-#include <emmintrin.h>
-#elif defined(__ARM_NEON)
-#include <arm_neon.h>
-#endif
 #include <stdexcept>
 
 namespace prisma {
@@ -80,33 +77,6 @@ class Mesh {
   struct Slabs {
     V origin, inv;
     std::array<float, 2> near(const Branch &b) const {
-#if defined(__SSE2__)
-      // Pack (nearA, nearB, -farA, -farB), so max reduces both intervals.
-      auto axis = [&](int k) {
-        __m128 v = _mm_load_ps(b.slab[k]);
-        if (inv[k] < 0)
-          v = _mm_shuffle_ps(v, v, _MM_SHUFFLE(1, 0, 3, 2));
-        return _mm_mul_ps(_mm_sub_ps(v, _mm_set1_ps(origin[k])),
-                          _mm_set_ps(-inv[k], -inv[k], inv[k], inv[k]));
-      };
-      auto d = _mm_max_ps(_mm_max_ps(axis(0), axis(1)), axis(2));
-      auto lo = _mm_max_ps(d, _mm_setzero_ps());
-      auto hi = _mm_sub_ps(_mm_setzero_ps(), _mm_movehl_ps(d, d));
-      auto hit = _mm_cmple_ps(lo, hi);
-      auto dist = _mm_or_ps(_mm_and_ps(hit, lo), _mm_andnot_ps(hit, _mm_set1_ps(1.e20f)));
-      return {_mm_cvtss_f32(dist), _mm_cvtss_f32(_mm_shuffle_ps(dist, dist, 0x55))};
-#elif defined(__ARM_NEON)
-      auto axis = [&](int k) {
-        return vmulq_n_f32(vsubq_f32(vld1q_f32(b.slab[k]), vdupq_n_f32(origin[k])), inv[k]);
-      };
-      auto lower = [](float32x4_t x) { return vmin_f32(vget_low_f32(x), vget_high_f32(x)); };
-      auto upper = [](float32x4_t x) { return vmax_f32(vget_low_f32(x), vget_high_f32(x)); };
-      auto x = axis(0), y = axis(1), z = axis(2);
-      auto lo = vmax_f32(vdup_n_f32(0), vmax_f32(lower(x), vmax_f32(lower(y), lower(z))));
-      auto hi = vmin_f32(upper(x), vmin_f32(upper(y), upper(z)));
-      auto d = vbsl_f32(vcle_f32(lo, hi), lo, vdup_n_f32(1.e20f));
-      return {vget_lane_f32(d, 0), vget_lane_f32(d, 1)};
-#else
       std::array<float, 2> distance;
       for (int j = 0; j < 2; j++) {
         float lo = 0, hi = 1.e20f;
@@ -119,7 +89,6 @@ class Mesh {
         distance[j] = lo <= hi ? lo : 1.e20f;
       }
       return distance;
-#endif
     }
   };
   struct Primitive {
@@ -128,7 +97,10 @@ class Mesh {
     Face face;
   };
   // Twelve-bucket surface-area split; each parent stores both child bounds.
-  Node split(std::vector<Primitive> &data, int from, int to, int depth) {
+  // Large halves build at the same time in their own list and are appended in
+  // the serial order, so the tree does not depend on the number of cores.
+  Node split(std::vector<Primitive> &data, int from, int to, int depth,
+             std::vector<Branch> &branches) {
     Box bounds, centers;
     uint32_t mask = 0;
     for (int i = from; i < to; i++) {
@@ -189,8 +161,28 @@ class Mesh {
       return leaf();
     int next = int(branches.size());
     branches.emplace_back();
-    Node a = split(data, from, mid, depth + 1);
-    Node b = split(data, mid, to, depth + 1);
+    Node a, b;
+    if (depth < 6 && min(mid - from, to - mid) > 32768) {
+      std::vector<Branch> right;
+      auto job = std::async(std::launch::async,
+                            [&] { b = split(data, mid, to, depth + 1, right); });
+      a = split(data, from, mid, depth + 1, branches);
+      job.get();
+      const int shift = int(branches.size());
+      auto move = [&](int &index) {
+        if (index >= 0)
+          index += shift;
+      };
+      for (auto &branch : right)
+        for (auto &child : branch.child)
+          move(child.index);
+      if (!b.count)
+        b.first += shift;
+      branches.insert(branches.end(), right.begin(), right.end());
+    } else {
+      a = split(data, from, mid, depth + 1, branches);
+      b = split(data, mid, to, depth + 1, branches);
+    }
     setChildren(branches[next], a, b);
     return {bounds, next, 0, mask};
   }
@@ -229,9 +221,103 @@ class Mesh {
     return {box, index, 0, a.mask | b.mask};
   }
 
+  static V inverse(V d) {
+    auto one = [](float x) { return abs(x) > 1e-18f ? 1 / x : copysignf(1e18f, x); };
+    return {one(d.x), one(d.y), one(d.z)};
+  }
+#if PRISMA_WIDE
+  wide::Tree wide;
+  struct Span {
+    Box box;
+    Link link;
+    int from, to;
+    bool leaf() const { return link.index < 0 || to - from <= 8; }
+  };
+  // Triangles of a subtree are contiguous, so any small subtree is one pack.
+  int widen(const Span &root) {
+    int at = int(wide.nodes.size());
+    wide.nodes.emplace_back();
+    std::array<Span, 8> kids;
+    int count = 0;
+    auto open = [&](const Span &s, Span *out) {
+      const auto &b = branches[s.link.index];
+      int middle = b.child[1].index;
+      while (middle >= 0)
+        middle = branches[middle].child[0].index;
+      middle = ~middle;
+      for (int i = 0; i < 2; ++i) {
+        auto point = [&](int j) { return V{b.slab[0][j], b.slab[1][j], b.slab[2][j]}; };
+        out[i] = {{point(i), point(i + 2)}, b.child[i], i ? middle : s.from, i ? s.to : middle};
+      }
+    };
+    if (root.leaf())
+      kids[count++] = root;
+    else {
+      Span pair[2];
+      open(root, pair);
+      kids[0] = pair[0];
+      kids[1] = pair[1];
+      count = 2;
+      while (count < 8) {
+        int pick = -1;
+        for (int i = 0; i < count; ++i)
+          if (!kids[i].leaf() && (pick < 0 || kids[i].box.area() > kids[pick].box.area()))
+            pick = i;
+        if (pick < 0)
+          break;
+        open(kids[pick], pair);
+        kids[pick] = pair[0];
+        kids[count++] = pair[1];
+      }
+    }
+    wide::Node node;
+    for (int i = 0; i < 8; ++i) {
+      bool used = i < count;
+      for (int k = 0; k < 3; ++k) {
+        node.lo[k][i] = used ? kids[i].box.lo[k] : 1e20f;
+        node.hi[k][i] = used ? kids[i].box.hi[k] : -1e20f;
+      }
+      node.mask[i] = used ? kids[i].link.mask : 0;
+      node.child[i] = 0;
+      if (!used)
+        continue;
+      if (!kids[i].leaf()) {
+        node.child[i] = widen(kids[i]);
+        continue;
+      }
+      node.child[i] = ~int(wide.packs.size());
+      for (int from = kids[i].from; from < kids[i].to; from += 8) {
+        wide::Pack p{};
+        p.first = from;
+        p.more = max(0, kids[i].to - from - 1) / 8;
+        for (int j = 0; j < min(8, kids[i].to - from); ++j) {
+          const auto &t = tri[from + j];
+          for (int k = 0; k < 3; ++k) {
+            p.a[k][j] = t.a[k];
+            p.ab[k][j] = t.ab[k];
+            p.ac[k][j] = t.ac[k];
+          }
+          p.mask[j] = t.mask;
+        }
+        wide.packs.push_back(p);
+      }
+    }
+    wide.nodes[at] = node;
+    return at;
+  }
+#endif
+  void widen() {
+#if PRISMA_WIDE
+    wide.nodes.clear();
+    wide.packs.clear();
+    widen({root.box, link(root), 0, int(tri.size())});
+#endif
+  }
+
 public:
   std::vector<Vertex> points;
   std::vector<Face> faces;
+  std::vector<V> tint; // optional linear colour per point
   int put(Vertex v) {
     points.push_back(v);
     return int(points.size() - 1);
@@ -279,18 +365,21 @@ public:
     branches.clear();
     branches.reserve(faces.size() / 3);
     tri.resize(faces.size());
-    root = split(data, 0, int(data.size()), 0);
+    root = split(data, 0, int(data.size()), 0, branches);
     for (int i = 0; i < int(data.size()); i++) {
       faces[i] = data[i].face;
       updateTriangle(i);
     }
+    widen();
   }
   // Same topology, new vertex positions. A full build can improve traversal
   // after large deformations, but is unnecessary for a rigid turntable.
   void refit() {
     bounds();
     root = refitNode(link(root).index);
+    widen();
   }
+  bool built() const { return !tri.empty() && tri.size() == faces.size(); }
   const Box &bounds() const {
     if (tri.empty() || tri.size() != faces.size())
       throw std::logic_error("build the mesh before tracing");
@@ -323,17 +412,32 @@ public:
   V geometricNormal(Hit h) const { return unit(cross(tri[h.id].ab, tri[h.id].ac)); }
   template <bool any = false>
   Hit trace(Ray ray, uint32_t select = visible, float tmax = 1.e15f) const {
-    auto inverse = [](float x) { return abs(x) > 1e-18f ? 1 / x : copysignf(1e18f, x); };
-    V inv{inverse(ray.d.x), inverse(ray.d.y), inverse(ray.d.z)};
+#if PRISMA_WIDE
+    V inv = inverse(ray.d);
     Hit hit{tmax};
+    if (bounds().near(ray.o, inv, tmax) >= tmax || !(root.mask & select))
+      return hit;
+    // Few rays are in doubt. The binary tree settles them, so pixels stay the same.
+    if (wide.trace<any>(ray, inv, select, hit.t, hit.u, hit.v, hit.id))
+      return traceBinary<any>(ray, select, tmax);
+    return hit;
+#else
+    return traceBinary<any>(ray, select, tmax);
+#endif
+  }
+  // Portable traversal, and the reference the wide one must match bit for bit.
+  template <bool any = false>
+  Hit traceBinary(Ray ray, uint32_t select = visible, float tmax = 1.e15f) const {
+    V inv = inverse(ray.d);
+    Hit hit{tmax};
+    if (bounds().near(ray.o, inv, tmax) >= tmax || !(root.mask & select))
+      return hit;
     struct Entry {
       int node;
       float near;
     };
     Entry stack[52];
     int top = 0;
-    if (bounds().near(ray.o, inv, tmax) >= tmax || !(root.mask & select))
-      return hit;
     Slabs slabs{ray.o, inv};
     stack[top++] = {link(root).index, 0};
     while (top) {
@@ -383,6 +487,8 @@ public:
     }
     return hit;
   }
+  bool contains(Hit h) const { return h.id >= 0 && size_t(h.id) < faces.size(); }
+  Kind kind(Hit h) const { return faces[h.id].kind; }
   V normal(Hit h) const {
     auto f = faces[h.id];
     V n = points[f.a].n * (1 - h.u - h.v) + points[f.b].n * h.u + points[f.c].n * h.v;

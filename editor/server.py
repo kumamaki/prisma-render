@@ -20,7 +20,7 @@ import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -125,6 +125,28 @@ class Handler(BaseHTTPRequestHandler):
         ctype = ctype or STATIC_TYPES.get(file.suffix) or mimetypes.guess_type(file.name)[0] or "application/octet-stream"
         self._send(200, body, ctype)
 
+    def _receive(self, n):
+        """A model file of any size, straight to disk."""
+        def copy(out):
+            left = n
+            while left:
+                block = self.rfile.read(min(left, 1 << 20))
+                if not block:
+                    raise EditorError("the upload ended early")
+                out.write(block)
+                left -= len(block)
+
+        name = parse_qs(urlsplit(self.path).query).get("name", [""])[0]
+        try:
+            return self._send(200, _with(self.bridge, self.bridge.upload(name, copy)))
+        except EditorError as exc:
+            # Part of the body may be unread, so this connection cannot go on.
+            self.close_connection = True
+            return self._error(exc.status, str(exc))
+        except OSError as exc:
+            self.close_connection = True
+            return self._error(507, f"could not store the file: {exc.strerror}")
+
     # ------------------------------------------------------------ POST
     def do_POST(self):
         if not self._host_ok():
@@ -135,10 +157,12 @@ class Handler(BaseHTTPRequestHandler):
             n = int(length or 0)
         except ValueError:
             return self._error(400, "invalid Content-Length")
+        ctype = (self.headers.get("Content-Type") or "application/json").split(";")[0].strip()
+        if path == "/api/scene/upload" and ctype == "application/octet-stream" and n > 0:
+            return self._receive(n)
         if n < 0 or n > MAX_BODY:
             return self._error(413, "request body too large")
         raw = self.rfile.read(n) if n else b"{}"
-        ctype = (self.headers.get("Content-Type") or "application/json").split(";")[0].strip()
         if ctype != "application/json":
             return self._error(415, "expected application/json")
         try:
@@ -148,6 +172,14 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             return self._error(400, "expected JSON object")
         b = self.bridge
+        if path == "/api/export":
+            try:
+                payload = b.download(body)
+            except EditorError as exc:
+                return self._error(exc.status, str(exc))
+            ext = body["format"]
+            ctype = "model/gltf-binary" if ext == "glb" else "application/json"
+            return self._send(200, payload, ctype, {"Content-Disposition": f'attachment; filename="scene.{ext}"'})
         routes = {
             "/api/scene/load": lambda: _with(b, b.load(body.get("path", DEFAULT_SCENE))),
             "/api/scene/upload": lambda: _with(b, b.upload(body.get("filename"), body.get("data_base64"))),

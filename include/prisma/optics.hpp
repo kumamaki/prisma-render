@@ -90,18 +90,19 @@ struct Surface {
 // Environment(ray, blur) returns linear light; direct(vertex, normal) returns
 // diffuse irradiance / pi. Surface lookup receives the vertex, kind and front-face flag.
 // The optional first hit must come from mesh.trace(ray), not an any-hit query.
-template <class Material, class Environment, class Direct>
-V transportFromHit(const Mesh &mesh, Ray ray, Hit first, Material &&material,
+// Geometry is a Mesh or anything with its trace, sample, kind and normal.
+template <class Geometry, class Contact, class Material, class Environment, class Direct>
+V transportFromHit(const Geometry &mesh, Ray ray, Contact first, Material &&material,
                    Environment &&environment, Direct &&direct, int events, int reflections) {
   if (events < 1 || events > 64 || reflections < 0 || reflections > 2)
     throw std::out_of_range("invalid transport budget");
-  if (first.id >= 0 && size_t(first.id) >= mesh.faces.size())
+  if (first.id >= 0 && !mesh.contains(first))
     throw std::invalid_argument("invalid first hit");
   auto walk = [&](auto &&self, Ray r, int left, int splits, V weight, Medium medium,
-                  Hit initial) -> V {
+                  Contact initial) -> V {
     V sum;
     while (left-- > 0) {
-      Hit h = initial.id >= 0 ? initial : mesh.trace(r);
+      Contact h = initial.id >= 0 ? initial : mesh.trace(r);
       initial.id = -1;
       if (h.id < 0)
         return sum + weight * environment(r, 0.f);
@@ -109,7 +110,7 @@ V transportFromHit(const Mesh &mesh, Ray ray, Hit first, Material &&material,
       // The geometric side, not a smoothed normal, determines the medium.
       V g = mesh.geometricNormal(h);
       bool entering = dot(r.d, g) < 0;
-      Surface m = material(v, mesh.faces[h.id].kind, entering);
+      Surface m = material(v, mesh.kind(h), entering);
       if (!entering)
         g = -g;
       V n = dot(g, v.n) > 0 ? v.n : -v.n;
@@ -132,7 +133,7 @@ V transportFromHit(const Mesh &mesh, Ray ray, Hit first, Material &&material,
         V reflected = environment(bounce, width);
         // A sharp secondary view of nearby objects, faded for broad finishes.
         if (splits && left && width < .5f) {
-          Hit next = mesh.trace(bounce);
+          Contact next = mesh.trace(bounce);
           if (next.id >= 0)
             reflected = mix(reflected, self(self, bounce, left, splits - 1, V(1), medium, next),
                             1 - ease(.02f, .5f, width));
@@ -164,6 +165,6 @@ V transportFromHit(const Mesh &mesh, Ray ray, Hit first, Material &&material,
 template <class Material, class Environment, class Direct>
 V transport(const Mesh &mesh, Ray ray, Material &&material, Environment &&environment,
             Direct &&direct, int events = 12, int reflections = 1) {
-  return transportFromHit(mesh, ray, {}, material, environment, direct, events, reflections);
+  return transportFromHit(mesh, ray, Hit{}, material, environment, direct, events, reflections);
 }
 } // namespace prisma

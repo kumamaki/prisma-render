@@ -24,4 +24,4 @@ skinning, morph targets, sparse accessors, and external `.bin` buffers.
 | `SimpleSparseAccessor.gltf` | `Models/SimpleSparseAccessor/glTF/SimpleSparseAccessor.gltf` | 1756 | `852cea1ab8665caca6bee912422ed246feb42819c9905ba17a542937e058825a` | Sparse accessor + external `.bin` |
 | `SimpleSparseAccessor.bin` | `Models/SimpleSparseAccessor/glTF/SimpleSparseAccessor.bin` | 284 | `8b01fde2d485b480626115ff804f972edb4ef87f23d2600054bcc859cee38f92` | Companion buffer for `SimpleSparseAccessor.gltf` |
 
-Licenses remain as declared in each upstream asset's `asset.copyright` field (CC0 / CC-BY 4.0) and the Khronos glTF Sample Assets repository.
+Authors and licenses (CC0 1.0 or CC BY 4.0) are listed per model in [THIRD_PARTY.md](../../../THIRD_PARTY.md).

@@ -27,6 +27,7 @@ from gltf_import import (  # noqa: E402
     INTERP_CUBICSPLINE,
     INTERP_LINEAR,
     INTERP_STEP,
+    PUNCTUAL,
     SceneIR,
     TEX_FORMAT_RGB8,
     TextureIR,
@@ -242,6 +243,8 @@ def export_scene_glb(scene: SceneIR) -> bytes:
             return None
         info: dict[str, Any] = {"index": tex_id_to_idx[tid]}
         tex = tex_id_to_ir[tid]
+        if tex.tex_coord:
+            info["texCoord"] = tex.tex_coord
         if tex.has_uv_transform:
             info["extensions"] = {
                 "KHR_texture_transform": {
@@ -250,6 +253,8 @@ def export_scene_glb(scene: SceneIR) -> bytes:
                     "rotation": tex.uv_rotation,
                 }
             }
+            if tex.tex_coord_override is not None:
+                info["extensions"]["KHR_texture_transform"]["texCoord"] = tex.tex_coord_override
             extensions_used.add("KHR_texture_transform")
         return info
 
@@ -274,6 +279,10 @@ def export_scene_glb(scene: SceneIR) -> bytes:
             pbr["metallicRoughnessTexture"] = mrt
 
         mat: dict[str, Any] = {"name": m.name or f"mat_{m.id}", "pbrMetallicRoughness": pbr}
+        ao = tex_info(m.occlusion_tex)
+        if ao:
+            ao["strength"] = m.occlusion_strength
+            mat["occlusionTexture"] = ao
         if m.normal_tex:
             nt = tex_info(m.normal_tex)
             if nt:
@@ -368,8 +377,11 @@ def export_scene_glb(scene: SceneIR) -> bytes:
         if len(g.normals) == len(g.positions):
             norm_list = [_norm3(n) for n in g.normals]
             attrs["NORMAL"] = pack_vec_accessor(norm_list, "VEC3", target=34962)
-        if len(g.uvs) == len(g.positions):
-            attrs["TEXCOORD_0"] = pack_vec_accessor(g.uvs, "VEC2", target=34962)
+        if g.uvs or g.extra_uvs:
+            for index, coords in enumerate((g.uvs, *g.extra_uvs)):
+                if len(coords) != len(g.positions):
+                    raise ValueError(f"TEXCOORD_{index} count mismatch")
+                attrs[f"TEXCOORD_{index}"] = pack_vec_accessor(coords, "VEC2", target=34962)
         if len(g.tangents) == len(g.positions):
             # Ensure tangent xyz is unit length and w is ±1 for glTF validator.
             clean_t = []
@@ -633,6 +645,23 @@ def export_scene_glb(scene: SceneIR) -> bytes:
                 {"name": clip.name or f"anim_{clip.id}", "samplers": samplers_a, "channels": channels_a}
             )
 
+    # Static light nodes share definitions and may refer to parents that come later.
+    if scene.punctual_nodes:
+        light_ids = {lid: i for i, lid in enumerate(sorted(scene.punctual_lights))}
+        node_ids = {nid: len(nodes) + i for i, nid in enumerate(sorted(scene.punctual_nodes))}
+        for nid in node_ids:
+            source = scene.punctual_nodes[nid]
+            node = dict(source.local)
+            if source.light is not None:
+                node["extensions"] = {PUNCTUAL: {"light": light_ids[source.light]}}
+            nodes.append(node)
+        for nid, idx in node_ids.items():
+            parent = scene.punctual_nodes[nid].parent
+            if parent is None:
+                root_nodes.append(idx)
+            else:
+                nodes[node_ids[parent]].setdefault("children", []).append(idx)
+
     # Assemble valid glTF 2.0 JSON + GLB container.
     if not nodes:
         nodes.append({"name": scene.name or "empty"})
@@ -663,6 +692,12 @@ def export_scene_glb(scene: SceneIR) -> bytes:
         doc["bufferViews"] = buffer_views
     if buf:
         doc["buffers"] = [{"byteLength": len(buf)}]
+    if scene.punctual_nodes:
+        extensions_used.add(PUNCTUAL)
+        doc["extensions"] = {PUNCTUAL: {"lights": [scene.punctual_lights[i] for i in light_ids]}}
+    required = extensions_used.intersection(scene.extensions_required)
+    if required:
+        doc["extensionsRequired"] = sorted(required)
     if extensions_used:
         doc["extensionsUsed"] = sorted(extensions_used)
 

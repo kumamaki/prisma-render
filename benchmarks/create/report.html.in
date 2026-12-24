@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'">
+<title>Prisma · CPU studies</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#19232b;--accent:#244fd0;--paper:#f7f8f6;--line:#d7ddd9;--muted:#53646c}
+body{background:var(--paper);color:var(--ink);margin:0;font:16px/1.42 system-ui,sans-serif}
+main{width:min(1120px,92%);margin:auto;padding:24px 0 42px}
+header,footer,.line{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{border-bottom:1px solid var(--line);padding-bottom:16px}
+strong{font-size:23px;letter-spacing:-1px}
+small,dt,.mono,code{font:12px/1.5 ui-monospace,monospace;letter-spacing:.035em;color:var(--muted)}
+.eyebrow,dt{text-transform:uppercase;font-weight:600;letter-spacing:.08em}
+nav,.tabs{display:flex;gap:6px;overflow-x:auto;scrollbar-width:thin;padding:6px 2px}
+nav{margin:13px auto 18px}
+button{cursor:pointer;color:inherit;white-space:nowrap;font:inherit;line-height:1.2;
+ font-weight:560;padding:11px 14px;border:1px solid var(--line);border-radius:7px;background:white}
+button:focus-visible{outline:3px solid var(--accent);outline-offset:1px}
+button:hover{border-color:var(--accent)}
+nav button{display:flex;align-items:center;gap:7px;font-size:13px;padding:5px 10px 5px 5px}
+nav img{width:32px;height:32px;object-fit:cover;border-radius:4px}
+button[aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}
+article{display:grid;grid-template-columns:1.06fr 1fr;gap:clamp(24px,5vw,64px)}
+figure{margin:0;min-width:0}
+#image{display:block;width:100%;aspect-ratio:1;object-fit:contain;border-radius:14px;background:#edf0ee}
+.tabs{margin-top:8px}
+.tabs button{flex:1;font-size:14px;padding-inline:12px}
+.tabs button[aria-pressed=true]{background:var(--accent);border-color:var(--accent)}
+figcaption,p{font-size:14px;color:var(--muted);margin:7px 0 0}
+section{min-width:0}
+h1{letter-spacing:-.055em;font-size:clamp(37px,4.6vw,60px);line-height:1.06;margin:12px 0;overflow-wrap:anywhere}
+#status{color:#14603b;background:#def1e5;border-radius:6px;padding:5px 10px;font-size:13px;font-weight:650}
+#status.issue{background:#ffe8d3;color:#8a3900}
+#timing{font-size:clamp(42px,5vw,60px);line-height:1;font-weight:540;letter-spacing:-.055em;color:var(--accent)}
+hr{border:0;border-top:1px solid var(--line);margin:20px 0}
+#bars{display:flex;flex-direction:column;gap:7px;margin:14px 0}
+#bars div{display:flex;align-items:center;gap:10px}
+#bars span{width:86px;font-size:13px;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+meter{width:100%;height:12px;appearance:none;border:0;background:none;flex:1}
+meter::-webkit-meter-bar{border:0;border-radius:4px;background:#e1e6eb;height:7px}
+meter::-webkit-meter-optimum-value{background:#6989e3;border-radius:4px}
+meter::-moz-meter-bar{background:#6989e3}
+dl{display:grid;grid-template-columns:1fr 1fr;gap:18px 14px;margin:18px 0}
+dd{font-size:21px;font-weight:570;letter-spacing:-.03em;margin:2px 0;font-variant-numeric:tabular-nums}
+details{font-size:14px;color:var(--muted);border-top:1px solid var(--line);padding-top:12px}
+summary{cursor:pointer;font-weight:600}
+code{display:block;overflow-wrap:anywhere}
+footer{border-top:1px solid var(--line);padding-top:15px;margin-top:26px;color:var(--muted);font-size:13px;flex-wrap:wrap}
+@media(max-width:740px){
+  main{padding-top:14px} article{display:flex;flex-direction:column;gap:20px}
+  nav{margin:8px 0} header{padding-bottom:10px} .tabs button{padding:10px 12px}
+  #image{max-width:510px;margin:auto} .mono{font-size:11px}
+}
+</style>
+<main>
+<header><strong>Prisma</strong><small class="eyebrow">CPU studies &nbsp; / &nbsp; Offline</small></header>
+<nav id="subjects" aria-label="Study"></nav>
+<article>
+ <figure>
+  <img id="image" alt="">
+  <div id="views" class="tabs" aria-label="Views"></div>
+  <figcaption id="caption"></figcaption>
+ </figure>
+ <section aria-live="polite">
+  <div class="line"><small class="eyebrow" id="mode"></small><span id="status"></span></div>
+  <h1 id="name"></h1>
+  <div id="config" class="mono"></div>
+  <hr>
+  <div class="line"><span id="timing"></span><small class="eyebrow">Median time</small></div>
+  <div id="bars"></div>
+  <p>Render, encode and write. One warmup excluded. Scene updates, review and export are excluded.</p>
+  <hr>
+  <dl id="stats"></dl>
+  <p id="check"></p><p id="warnings"></p>
+  <details><summary>Reproducibility</summary>
+   <p id="cpu"></p><p>Final PNG · SHA-256</p><code id="digest"></code>
+   <p>A byte match checks this run on this machine. It does not establish visual accuracy or cross-platform identity.</p>
+  </details>
+ </section>
+</article>
+<footer><span>Prisma Engine &nbsp;/&nbsp; Native renderer</span><span>Recorded CPU results. No rendering or network calls in this page.</span></footer>
+</main>
+<script>
+const entries=/*CHALLENGES*/[];
+const el=id=>document.getElementById(id);
+function node(tag,text){const n=document.createElement(tag);n.textContent=text;return n}
+function button(root,label,callback,img){
+ const b=node('button',label);
+ if(img){const t=node('img','');t.src=img;t.alt='';b.prepend(t)}
+ b.onclick=()=>{
+  for(const peer of root.children)peer.setAttribute('aria-pressed',String(peer===b));
+  const a=b.getBoundingClientRect(),edge=root.getBoundingClientRect();
+  if(a.left<edge.left||a.right>edge.right)root.scrollLeft+=a.left-edge.left-(edge.width-a.width)/2;
+  callback()
+ };
+ root.append(b);
+}
+const ms=n=>n<1000?n.toFixed(1)+' ms':(n/1000).toFixed(3)+' s';
+function select(d,i){
+ el('mode').textContent=(i+1)+' / '+entries.length+'   '+d.mode;
+ el('name').textContent=d.title;
+ el('config').textContent=d.width+' × '+d.width+' · '+d.spp+' spp · '+d.workers+' CPU workers';
+ el('timing').textContent=ms(d.total);
+ el('status').textContent=d.identical?'PNG match':'PNG mismatch';
+ el('status').classList.toggle('issue',!d.identical);
+ el('bars').replaceChildren();
+ d.times.forEach((t,j)=>{
+   const row=node('div',''),bar=node('meter','');
+   bar.max=Math.max(...d.times);bar.value=t;bar.setAttribute('aria-label','Run '+(j+1));
+   row.append(node('small',String(j+1).padStart(2,'0')),bar,node('span',ms(t)));el('bars').append(row)
+ });
+ el('stats').replaceChildren();
+ function add(k,v){const row=node('div','');row.append(node('dt',k),node('dd',v));el('stats').append(row)}
+ add('Triangles',d.triangles.toLocaleString('en-US'));add('Scene update',ms(d.update));
+ if(d.front!==null)add('Front mask IoU',(100*d.front).toFixed(2)+'%');
+ if(d.side!==null)add('Right mask IoU',(100*d.side).toFixed(2)+'%');
+ el('check').textContent='PNG files '+(d.identical?'matched':'differed')+' across '+d.times.length+' runs, warmup and the '+d.check+'-worker control.';
+ el('warnings').textContent=[...d.warnings,...d.missed.map(x=>'Missed target: '+x)].join(' · ');
+ el('cpu').textContent=d.cpu+' · Scene time '+d.seconds+' s';el('digest').textContent=d.sha;
+ el('views').replaceChildren();
+ for(const [label,src] of Object.entries(d.views)){
+   button(el('views'),label,()=>{
+     el('image').src=src;el('image').alt=d.title+' · '+label;
+     el('caption').textContent=label==='Final'?'Measured '+d.mode+' output. The check views use Fast.':
+       label.toLowerCase().includes('mask')?'White: overlap. Cyan: missing. Orange: extra. Masks are centred and scale-normalized.':
+       'Fast preview · '+label+' relative to the scene camera. Not a timed final render.'
+   })
+ }
+ el('views').firstChild.click()
+}
+entries.forEach((d,i)=>button(el('subjects'),d.title,()=>select(d,i),d.views.Final));
+if(entries.length)el('subjects').firstChild.click()
+</script>
+</html>
