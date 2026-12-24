@@ -1,5 +1,5 @@
 #pragma once
-#include <prisma/math.hpp>
+#include "math.hpp"
 #include <cstdlib>
 #include <mutex>
 #include <stdexcept>
@@ -8,13 +8,12 @@
 #include <dlfcn.h>
 #endif
 
-namespace workbench {
+namespace prisma {
 // Intel Open Image Denoise (Apache 2.0) through its C interface, resolved at
 // run time. Prisma builds and runs without it; only recipes that ask for it
 // need the shared library. Set PRISMA_OIDN to its path if it is not on the
 // loader path. The device and filter stay warm between renders.
 class Oidn {
-  using V = prisma::V;
   void *lib = nullptr, *device = nullptr, *rt = nullptr;
   int threads = 0;
   std::mutex lock;
@@ -75,7 +74,7 @@ public:
     return one;
   }
   // Linear radiance in place, guided by mean first-hit albedo and normal.
-  void filter(std::vector<V> &color, std::vector<V> &albedo, std::vector<V> &normal, int w,
+  void filter(std::vector<V> &color, std::vector<V> &albedo, std::vector<V> &normal, int w, int h,
               int workers) {
     std::lock_guard guard(lock);
     open(workers);
@@ -88,7 +87,7 @@ public:
                                                    {"normal", normal.data()},
                                                    {"output", out.data()}};
     for (auto [name, data] : images)
-      image(rt, name, data, 3 /* FLOAT3 */, size_t(w), size_t(w), 0, sizeof(V), sizeof(V) * w);
+      image(rt, name, data, 3 /* FLOAT3 */, size_t(w), size_t(h), 0, sizeof(V), sizeof(V) * w);
     get<void(void *, const char *, bool)>("oidnSetFilterBool")(rt, "hdr", true);
     get<void(void *)>("oidnCommitFilter")(rt);
     get<void(void *)>("oidnExecuteFilter")(rt);
@@ -96,4 +95,4 @@ public:
     color.swap(out);
   }
 };
-} // namespace workbench
+} // namespace prisma

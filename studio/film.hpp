@@ -1,6 +1,6 @@
 #pragma once
 #include "develop.hpp"
-#include "oidn.hpp"
+#include <prisma/oidn.hpp>
 #include <optional>
 
 namespace workbench {
@@ -158,7 +158,7 @@ private:
     if (raw)
       return frame;
     if (set.neural)
-      Oidn::shared().filter(frame.linear, albedo, normal, width, workers);
+      Oidn::shared().filter(frame.linear, albedo, normal, width, width, workers);
     else if (set.denoise && spp > 1)
       Develop(width).filter(frame.linear, spread, albedo, workers, set, guide);
     return frame;

@@ -5,6 +5,7 @@
 // Light samples cross glass in a straight line with Fresnel loss and medium attenuation. Paths
 // that refract into the same light are dropped instead of counted twice, so there are no
 // refractive caustics.
+#include "oidn.hpp"
 #include "openpbr_transport.hpp"
 #include "photoreal.hpp"
 #include "reconstruct.hpp"
@@ -79,6 +80,10 @@ template <class G, class S, class R>
 Stage(const Mesh &, std::vector<Softbox>, std::vector<Orb>, std::optional<Floor>, G, S, R)
     -> Stage<G, S, R>;
 
+// Atrous needs nothing else. Neural keeps more detail from fewer samples, and needs Open Image
+// Denoise 2 on this machine.
+enum class Denoiser { None, Atrous, Neural };
+
 struct Shot {
   int width = 960, height = 720, spp = 64;
   int workers = defaultWorkers();
@@ -86,7 +91,7 @@ struct Shot {
   float exposure = 1;
   float sample_limit = 12;
   V page{1}; // sRGB-encoded page background, in whole 8-bit steps
-  bool denoise = true;
+  Denoiser denoiser = Denoiser::Atrous;
 };
 
 // Linear results before the display transform. Page plates are display-linear.
@@ -790,88 +795,147 @@ inline V composite(const uint8_t *texel, V under) {
   return V(texel[0], texel[1], texel[2]) * (a / 255) + under * (1 - a);
 }
 
-template <class S, class Camera>
-Plates expose(const S &stage, const Camera &lens, const Shot &shot) {
-  if (shot.width < 1 || shot.height < 1 || shot.spp < 1 || shot.max_events < 1)
-    throw std::invalid_argument("invalid shot size, samples or event limit");
-  const Tracer<S> tracer(stage, shot);
-  const int w = shot.width, h = shot.height;
-  auto film = [&](float limit, aov::AovMask channels) {
+// One frame, collected over one or more moments while the shutter is open. Each moment brings its
+// own stage, so whatever moves between them blurs along its path.
+class Exposure {
+  Shot shot;
+  int moments, next = 0;
+  aov::Film studio, accent, pageStudio, pageAccent, clear, first;
+  std::vector<int> hits;
+  detail::Guides guides;
+
+  static aov::Film film(const Shot &shot, float limit, aov::AovMask channels) {
+    if (shot.width < 1 || shot.height < 1 || shot.spp < 1 || shot.max_events < 1)
+      throw std::invalid_argument("invalid shot size, samples or event limit");
     aov::FilmConfig c;
-    c.width = uint32_t(w);
-    c.height = uint32_t(h);
+    c.width = uint32_t(shot.width);
+    c.height = uint32_t(shot.height);
     c.target_spp = uint32_t(shot.spp);
     c.max_sample_luminance = limit;
     c.aovs = channels;
     return aov::Film(c);
-  };
-  const auto light = aov::aovBit(aov::Aov::Beauty) | aov::aovBit(aov::Aov::Variance);
-  aov::Film studio = film(shot.sample_limit, light), accent = film(shot.sample_limit, light),
-            pageStudio = film(shot.sample_limit, light),
-            pageAccent = film(shot.sample_limit, light), clear = film(0, light),
-            first = film(0, aov::aovBit(aov::Aov::Albedo) | aov::aovBit(aov::Aov::ShadingNormal) |
-                                aov::aovBit(aov::Aov::Depth));
-  std::vector<int> hits(size_t(w) * h);
-  detail::Guides guides;
-  guides.id.assign(size_t(w) * h, 0);
-  guides.pixels.resize(size_t(w) * h);
+  }
+  static constexpr aov::AovMask light =
+      aov::aovBit(aov::Aov::Beauty) | aov::aovBit(aov::Aov::Variance);
 
-  prisma::detail::parallelRows(h, shot.workers, [&](int y) {
-    for (int x = 0; x < w; ++x) {
-      const size_t i = size_t(y) * w + x;
-      auto store = [i](aov::Film &f, V value) {
-        aov::AovSample s;
-        s.beauty = value;
-        f.add_sample(i, s);
-      };
-      for (int step = 0; step < shot.spp; ++step) {
-        Samples s{hash32(uint32_t(i) ^ 0x517cc1b7u), step};
-        float u = (x + s.at(0)) / w, v = (y + s.at(1)) / h;
-        float edge = ease(0, .12f, min(u, 1 - u)) * ease(0, .12f, min(v, 1 - v));
-        Ray ray = lens.ray(u, v, s);
-        auto seen = tracer.camera(ray, s, edge);
-        store(studio, seen.light.studio);
-        store(accent, seen.light.accent);
-        store(pageStudio, seen.page.studio);
-        store(pageAccent, seen.page.accent);
-        store(clear, seen.clear);
-        auto g = detail::guide(stage, ray);
-        first.add_sample(i, g);
-        hits[i] += g.instance_id == detail::page_id ? 0 : 1;
-        guides.pixels[i].add(g);
+  std::vector<V> neural(std::vector<V> image) {
+    Oidn::shared().filter(image, guides.albedo, guides.normal, shot.width, shot.height,
+                          shot.workers);
+    return image;
+  }
+
+public:
+  explicit Exposure(const Shot &settings, int count = 1)
+      : shot(settings), moments(count), studio(film(shot, shot.sample_limit, light)),
+        accent(film(shot, shot.sample_limit, light)),
+        pageStudio(film(shot, shot.sample_limit, light)),
+        pageAccent(film(shot, shot.sample_limit, light)), clear(film(shot, 0, light)),
+        first(film(shot, 0,
+                   aov::aovBit(aov::Aov::Albedo) | aov::aovBit(aov::Aov::ShadingNormal) |
+                       aov::aovBit(aov::Aov::Depth))),
+        hits(size_t(shot.width) * shot.height) {
+    if (count < 1 || shot.spp % count)
+      throw std::invalid_argument("samples must divide evenly over the moments");
+    if (shot.denoiser == Denoiser::Neural)
+      Oidn::shared(); // Fail before the render, not after it.
+    guides.pixels.resize(hits.size());
+  }
+
+  template <class S, class Camera> void add(const S &stage, const Camera &lens) {
+    if (next == moments)
+      throw std::logic_error("the shutter is already closed");
+    const Tracer<S> tracer(stage, shot);
+    const int w = shot.width, h = shot.height, from = next++;
+    prisma::detail::parallelRows(h, shot.workers, [&](int y) {
+      for (int x = 0; x < w; ++x) {
+        const size_t i = size_t(y) * w + x;
+        auto store = [i](aov::Film &f, V value) {
+          aov::AovSample s;
+          s.beauty = value;
+          f.add_sample(i, s);
+        };
+        // Every moment takes samples from the whole pattern, so each one covers the pixel evenly.
+        for (int step = from; step < shot.spp; step += moments) {
+          Samples s{hash32(uint32_t(i) ^ 0x517cc1b7u), step};
+          float u = (x + s.at(0)) / w, v = (y + s.at(1)) / h;
+          float edge = ease(0, .12f, min(u, 1 - u)) * ease(0, .12f, min(v, 1 - v));
+          Ray ray = lens.ray(u, v, s);
+          auto seen = tracer.camera(ray, s, edge);
+          store(studio, seen.light.studio);
+          store(accent, seen.light.accent);
+          store(pageStudio, seen.page.studio);
+          store(pageAccent, seen.page.accent);
+          store(clear, seen.clear);
+          auto g = detail::guide(stage, ray);
+          first.add_sample(i, g);
+          hits[i] += g.instance_id == detail::page_id ? 0 : 1;
+          guides.pixels[i].add(g);
+        }
       }
+    });
+  }
+
+  Plates finish() {
+    if (next != moments)
+      throw std::logic_error("the shutter is still open");
+    const size_t n = hits.size();
+    guides.id.resize(n);
+    guides.albedo.resize(n);
+    guides.normal.resize(n);
+    guides.depth.resize(n);
+    for (size_t i = 0; i < n; ++i) {
       // A silhouette pixel gets an id of its own, so the filter neither reads nor blurs it.
       const auto &pixel = guides.pixels[i];
       guides.id[i] = pixel.count == 1 ? pixel.patches[0].id : detail::edge_id + uint32_t(i);
-    }
-  });
-
-  Plates out{
-      w, h, {}, {}, {}, {}, std::vector<float>(size_t(w) * h), std::vector<float>(size_t(w) * h)};
-  if (shot.denoise) {
-    guides.albedo.resize(size_t(w) * h);
-    guides.normal.resize(size_t(w) * h);
-    guides.depth.resize(size_t(w) * h);
-    for (size_t i = 0; i < guides.id.size(); ++i) {
       guides.albedo[i] = first.albedo(i);
-      guides.normal[i] =
-          guides.id[i] == detail::page_id ? V(0, 1, 0) : unit(first.shading_normal(i));
+      // The network expects the mean over the pixel, so a barely covered one hardly shows. The
+      // filter compares directions and needs unit length.
+      const V normal = first.shading_normal(i);
+      guides.normal[i] = shot.denoiser == Denoiser::Neural ? normal
+                         : guides.id[i] == detail::page_id ? V(0, 1, 0)
+                                                           : unit(normal);
       guides.depth[i] = first.depth(i);
     }
+    auto clean = [&](const aov::Film &f, bool stone) -> std::vector<V> {
+      switch (shot.denoiser) {
+      case Denoiser::None:
+        return f.resolve_beauty();
+      case Denoiser::Atrous:
+        return detail::smooth(f, guides, stone, shot.workers);
+      case Denoiser::Neural:
+        return neural(f.resolve_beauty());
+      }
+      throw std::logic_error("unknown denoiser");
+    };
+    Plates out{shot.width,
+               shot.height,
+               clean(studio, true),
+               clean(accent, true),
+               clean(pageStudio, false),
+               clean(pageAccent, false),
+               std::vector<float>(n),
+               std::vector<float>(n)};
+    const auto share = clean(clear, false);
+    for (size_t i = 0; i < n; ++i) {
+      out.clear[i] = sat(min(share[i].x, min(share[i].y, share[i].z)));
+      out.covered[i] = float(hits[i]) / float(shot.spp);
+    }
+    if (shot.denoiser == Denoiser::Neural) {
+      // Coverage must follow the filtered light, or blurred edges break up into dots.
+      std::vector<V> covered(out.covered.begin(), out.covered.end());
+      covered = neural(std::move(covered));
+      for (size_t i = 0; i < n; ++i)
+        out.covered[i] = sat(covered[i].x);
+    }
+    return out;
   }
-  auto finish = [&](const aov::Film &f, bool stone) {
-    return shot.denoise ? detail::smooth(f, guides, stone, shot.workers) : f.resolve_beauty();
-  };
-  out.studio = finish(studio, true);
-  out.accent = finish(accent, true);
-  out.page_studio = finish(pageStudio, false);
-  out.page_accent = finish(pageAccent, false);
-  auto share = finish(clear, false);
-  for (size_t i = 0; i < share.size(); ++i) {
-    out.clear[i] = sat(min(share[i].x, min(share[i].y, share[i].z)));
-    out.covered[i] = float(hits[i]) / float(shot.spp);
-  }
-  return out;
+};
+
+template <class S, class Camera>
+Plates expose(const S &stage, const Camera &lens, const Shot &shot) {
+  Exposure exposure(shot);
+  exposure.add(stage, lens);
+  return exposure.finish();
 }
 
 inline Layers develop(const Plates &plates, float exposure, V page) {

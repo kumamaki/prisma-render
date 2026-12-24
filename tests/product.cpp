@@ -15,6 +15,15 @@ void check(bool ok, const char *what) {
   }
 }
 
+bool neuralAvailable() {
+  try {
+    Oidn::shared();
+    return true;
+  } catch (const std::invalid_argument &) {
+    return false;
+  }
+}
+
 openpbr::Params glass(float roughness, V scatter, V extinctionColor, float depth) {
   openpbr::Params p;
   p.transmission_weight = 1;
@@ -304,6 +313,78 @@ void stillIsDeterministicAndGrounded() {
   check(alpha(2, 40) == 0 && alpha(93, 40) == 0, "the open floor leaves the page untouched");
   check(darkest > 20, "the object casts a shadow on the page");
 }
+
+// A block seen at two places while the shutter is open leaves half of itself in each, and all of
+// itself where the two overlap.
+void movementBlurs() {
+  auto blockAt = [](float x) {
+    Mesh mesh = geometry::box({1, 1, 1});
+    for (auto &v : mesh.points)
+      v.p.x += x;
+    mesh.build();
+    return mesh;
+  };
+  const Mesh left = blockAt(-.4f), right = blockAt(.4f);
+  auto stageOf = [](const Mesh &mesh) {
+    return Stage{mesh,
+                 {},
+                 {},
+                 std::nullopt,
+                 [](const Vertex &) -> const Dielectric & { throw std::logic_error("no glass"); },
+                 [](const Vertex &, V n) { return Opaque{V(.5f), n}; },
+                 [](V, bool) { return V(1); }};
+  };
+  Lens lens({0, 0, 6}, {0, 0, 0}, 25);
+  Shot shot;
+  shot.width = shot.height = 32;
+  shot.spp = 16;
+  Exposure exposure(shot, 2);
+  exposure.add(stageOf(left), lens);
+  exposure.add(stageOf(right), lens);
+  const auto plates = exposure.finish();
+  auto covered = [&](int x) { return plates.covered[size_t(16) * 32 + x]; };
+  check(covered(8) == .5f && covered(23) == .5f, "each place shows half of a moving block");
+  check(covered(15) == 1, "a block that never leaves a pixel stays solid there");
+}
+
+// On a wide picture, so a filter that mixes up width and height fails too.
+void neuralFilterRemovesNoise() {
+  if (!neuralAvailable()) {
+    std::cout << "SKIP neural filter: Open Image Denoise is not installed\n";
+    return;
+  }
+  Mesh mesh = geometry::roundedBlock({2.4f, .8f, .8f}, .05f);
+  for (auto &v : mesh.points)
+    v.p.y += .5f;
+  mesh.build();
+  Floor floor;
+  floor.reach_x = floor.reach_z = 2;
+  Stage stage{mesh,
+              {Softbox({5, 7, 3}, {0, .5f, 0}, V(60), 2, 2, 1, 1, 0)},
+              {},
+              floor,
+              [](const Vertex &) -> const Dielectric & { throw std::logic_error("no glass"); },
+              [](const Vertex &, V n) { return Opaque{V(.5f), n}; },
+              [](V, bool) { return V(.3f); }};
+  Lens lens({0, 2.4f, 8}, {0, .5f, 0}, 16, 0, {0, 1, 0}, 2);
+  auto take = [&](int spp, Denoiser denoiser) {
+    Shot shot;
+    shot.width = 128;
+    shot.height = 64;
+    shot.spp = spp;
+    shot.denoiser = denoiser;
+    return expose(stage, lens, shot).studio;
+  };
+  const auto truth = take(1024, Denoiser::None);
+  auto error = [&](const std::vector<V> &image) {
+    double sum = 0;
+    for (size_t i = 0; i < image.size(); ++i)
+      sum += sq(length(image[i] - truth[i]));
+    return sum;
+  };
+  check(error(take(8, Denoiser::Neural)) < .3 * error(take(8, Denoiser::None)),
+        "the neural filter removes most of the noise");
+}
 } // namespace
 
 int main() {
@@ -314,7 +395,8 @@ int main() {
   sealedAccentMatchesBruteForce();
   outlinesAreClean();
   stillIsDeterministicAndGrounded();
+  movementBlurs();
+  neuralFilterRemovesNoise();
   std::cout << "PASS product: layers, silhouettes, outlines, scattering energy, light sampling, "
-               "floor and "
-               "determinism\n";
+               "floor, determinism and movement\n";
 }

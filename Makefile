@@ -178,7 +178,7 @@ check-editor: build/studio
 
 # === product ===
 build/test-product: tests/product.cpp $(HEADERS) | build
-	$(CXX) $(CXXFLAGS) -Iinclude -pthread $< -o $@
+	$(CXX) $(CXXFLAGS) -Iinclude -pthread $< -o $@ -ldl
 
 .PHONY: check-product
 check-product: build/test-product
