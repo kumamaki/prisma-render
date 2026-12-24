@@ -362,7 +362,12 @@ inline GlassSample sampleGlass(V d, V n, V g, float from, float to, float roughn
   out.direction = unit(out.direction);
   return out;
 }
-inline float powerWeight(float p, float q) { return sq(p) / (sq(p) + sq(q) + 1e-30f); }
+inline float powerWeight(float p, float q) {
+  // A light seen from very far away has a density whose square overflows to infinity.
+  constexpr float cap = 1e18f;
+  p = min(p, cap), q = min(q, cap);
+  return sq(p) / (sq(p) + sq(q) + 1e-30f);
+}
 // Display transform only. Leave linear EXR samples in scene space.
 inline unsigned char film(float x) {
   x = max(0.f, x);

@@ -87,6 +87,7 @@ static void scattering() {
     }
   }
   assert(abs(powerWeight(7, 3) + powerWeight(3, 7) - 1) < 1.e-6f);
+  assert(powerWeight(5e19f, .1f) == 1 && powerWeight(.1f, 5e19f) < 1e-6f);
   assert(film(0) == 0 && film(.01f) < film(.18f) && film(.18f) < film(1) && film(1) < film(5));
 }
 static void paths() {
